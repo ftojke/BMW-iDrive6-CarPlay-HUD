@@ -109,15 +109,44 @@ static int test_distance_km() {
     return 0;
 }
 
-// Roundabout exit from the 28..46 maneuver types; RHT rotates counter-clockwise.
+// Roundabout exit from the 28..46 maneuver types: angle-driven exit glyph + exit-number fallback,
+// plus non-leakage of stale exit_angle when an index is reused by a newer maneuver.
 static int test_roundabout_exit_view() {
     RgiState st;
     feed(st, update(iap2::RS_ROUTE_SET, "Google Maps", 1, 0, 120, 1));
     feed(st, maneuver(0, /*ROUNDABOUT_EXIT_3*/30, "Vojvode Stepe", 0));
     CpView v;
     CHECK(st.currentView(v));
-    CHECK_EQ(v.kombi_dir, kombi::DIR_ROUNDABOUT_CCW);
+    CHECK_EQ(v.kombi_dir, kombi::DIR_ROUNDABOUT_CCW_L);
     CHECK_EQ(v.roundabout_exit, 3);
+    CHECK(!v.has_exit_angle);
+    CHECK_STR(kombi::formatRoundaboutRoad(v.road, v.roundabout_exit), "Exit 3 - Vojvode Stepe");
+
+    // Explicit exit angle (+45 deg on exit 1) wins over exit-number heuristic.
+    std::vector<uint8_t> p;
+    t::u16(p, iap2::RGM_INDEX, 0);
+    t::u8(p, iap2::RGM_TYPE, /*ROUNDABOUT_EXIT_1*/28);
+    t::u8(p, iap2::RGM_DRIVING_SIDE, 0);
+    t::i16(p, iap2::RGM_EXIT_ANGLE, 45);
+    t::str(p, iap2::RGM_AFTER_ROAD, "Bulevar");
+    feed(st, t::framed(iap2::MSG_RG_MANEUVER, p));
+    CHECK(st.currentView(v));
+    CHECK_EQ(v.kombi_dir, kombi::DIR_ROUNDABOUT_CCW_HR);
+    CHECK_EQ(v.roundabout_exit, 1);
+    CHECK(v.has_exit_angle);
+    CHECK_EQ(v.exit_angle, 45);
+
+    // Reusing index 0 with a new roundabout maneuver that omits RGM_EXIT_ANGLE must NOT inherit +45 deg.
+    feed(st, maneuver(0, /*ROUNDABOUT_EXIT_3*/30, "Vojvode Stepe", 0));
+    CHECK(st.currentView(v));
+    CHECK(!v.has_exit_angle);
+    CHECK_EQ(v.kombi_dir, kombi::DIR_ROUNDABOUT_CCW_L);
+
+    // Road formatting edge cases: empty/whitespace road and non-roundabout maneuver.
+    CHECK_STR(kombi::formatRoundaboutRoad("", 2), "Exit 2");
+    CHECK_STR(kombi::formatRoundaboutRoad("   ", 2), "Exit 2");
+    CHECK_STR(kombi::formatRoundaboutRoad("  Vojvode Stepe  ", 2), "Exit 2 - Vojvode Stepe");
+    CHECK_STR(kombi::formatRoundaboutRoad("Knez Mihailova", 0), "Knez Mihailova");
     return 0;
 }
 

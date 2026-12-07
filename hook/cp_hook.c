@@ -465,8 +465,13 @@ static void* worker_main(void* arg) {
                 log_dbg("[t=%d] RG state: %s guidanceOn=%d", H.tick, d, cp_bridge_guidance_on());
             }
             cp_bridge_current(&cm);
-            snprintf(man, sizeof(man), "valid=%d dir=%d rbx=%d arr=%d road='%s'", cm.valid, cm.direction,
-                     cm.roundabout_exit, cm.arrival, cm.road);
+            {
+                char ang[16];
+                if (cm.has_exit_angle) snprintf(ang, sizeof(ang), "%d", cm.exit_angle);
+                else                   snprintf(ang, sizeof(ang), "-");
+                snprintf(man, sizeof(man), "valid=%d dir=%d rbx=%d ang=%s arr=%d road='%s'", cm.valid,
+                         cm.direction, cm.roundabout_exit, ang, cm.arrival, cm.road);
+            }
             if (strcmp(man, last_man) != 0) {
                 strncpy(last_man, man, sizeof(last_man) - 1);
                 log_dbg("[t=%d] maneuver: %s dist='%s'", H.tick, man, cm.dist_text);

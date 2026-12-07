@@ -35,9 +35,17 @@ enum Direction {
     DIR_UTURN_LEFT    = 8,
     DIR_UTURN_RIGHT   = 9,
     DIR_DESTINATION   = 10,
-    DIR_ROUNDABOUT_CW = 14,  // left-hand traffic
-    DIR_ROUNDABOUT_CCW= 15,  // right-hand traffic (Serbia / EU)
-    DIR_HIGHWAY_IN_L  = 25,
+    DIR_ROUNDABOUT_CW        = 14,  // left-hand traffic (generic)
+    DIR_ROUNDABOUT_CCW       = 15,  // right-hand traffic (Serbia / EU, generic)
+    DIR_ROUNDABOUT_CCW_STR   = 16,  // RHT roundabout: straight (0 deg)
+    DIR_ROUNDABOUT_CCW_HR    = 17,  // RHT roundabout: half right (+45 deg)
+    DIR_ROUNDABOUT_CCW_R     = 18,  // RHT roundabout: right (+90 deg)
+    DIR_ROUNDABOUT_CCW_TR    = 19,  // RHT roundabout: sharp right (+135 deg)
+    DIR_ROUNDABOUT_CCW_UTURN = 20,  // RHT roundabout: U-turn / back (+/-180 deg)
+    DIR_ROUNDABOUT_CCW_TL    = 21,  // RHT roundabout: sharp left (-135 deg)
+    DIR_ROUNDABOUT_CCW_L     = 22,  // RHT roundabout: left (-90 deg)
+    DIR_ROUNDABOUT_CCW_HL    = 23,  // RHT roundabout: half left (-45 deg)
+    DIR_HIGHWAY_IN_L         = 25,
     DIR_HIGHWAY_IN_R  = 26,
     DIR_HIGHWAY_OUT_L = 28,
     DIR_HIGHWAY_OUT_R = 29,
@@ -95,9 +103,17 @@ inline const char* directionName(int d) {
         case DIR_UTURN_LEFT:     return "UTURN_LEFT";
         case DIR_UTURN_RIGHT:    return "UTURN_RIGHT";
         case DIR_DESTINATION:    return "DESTINATION";
-        case DIR_ROUNDABOUT_CW:  return "ROUNDABOUT_CW";
-        case DIR_ROUNDABOUT_CCW: return "ROUNDABOUT_CCW";
-        case DIR_HIGHWAY_IN_L:   return "HIGHWAY_IN_LEFT";
+        case DIR_ROUNDABOUT_CW:        return "ROUNDABOUT_CW";
+        case DIR_ROUNDABOUT_CCW:       return "ROUNDABOUT_CCW";
+        case DIR_ROUNDABOUT_CCW_STR:   return "ROUNDABOUT_CCW_STRAIGHT";
+        case DIR_ROUNDABOUT_CCW_HR:    return "ROUNDABOUT_CCW_HALF_RIGHT";
+        case DIR_ROUNDABOUT_CCW_R:     return "ROUNDABOUT_CCW_RIGHT";
+        case DIR_ROUNDABOUT_CCW_TR:    return "ROUNDABOUT_CCW_TIGHT_RIGHT";
+        case DIR_ROUNDABOUT_CCW_UTURN: return "ROUNDABOUT_CCW_UTURN";
+        case DIR_ROUNDABOUT_CCW_TL:    return "ROUNDABOUT_CCW_TIGHT_LEFT";
+        case DIR_ROUNDABOUT_CCW_L:     return "ROUNDABOUT_CCW_LEFT";
+        case DIR_ROUNDABOUT_CCW_HL:    return "ROUNDABOUT_CCW_HALF_LEFT";
+        case DIR_HIGHWAY_IN_L:         return "HIGHWAY_IN_LEFT";
         case DIR_HIGHWAY_IN_R:   return "HIGHWAY_IN_RIGHT";
         case DIR_HIGHWAY_OUT_L:  return "HIGHWAY_OUT_LEFT";
         case DIR_HIGHWAY_OUT_R:  return "HIGHWAY_OUT_RIGHT";
@@ -142,6 +158,19 @@ inline void metricDisplay(int64_t m, std::string& text, int& unit) {
     if (r < 10) r = 10;
     text = fmtInt(r);
     unit = U_M;
+}
+
+// Prepends a short exit-number prefix ("Exit N - <road>", or "Exit N" if road is blank) for
+// roundabout maneuvers since KOMBI ManeuverDescription 0x0F has no exit-number field inside the glyph.
+inline std::string formatRoundaboutRoad(const std::string& road, int exit_num) {
+    if (exit_num <= 0) return road;
+    size_t b = 0;
+    while (b < road.size() && (road[b] == ' ' || road[b] == '\t')) ++b;
+    size_t e = road.size();
+    while (e > b && (road[e - 1] == ' ' || road[e - 1] == '\t')) --e;
+    std::string prefix = "Exit " + fmtInt(exit_num);
+    if (b == e) return prefix;
+    return prefix + " - " + road.substr(b, e - b);
 }
 
 } // namespace kombi

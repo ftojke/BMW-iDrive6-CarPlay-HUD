@@ -79,9 +79,42 @@ inline int uturnDir(int driving_side) {
 inline int roundaboutDir(int driving_side) {
     return driving_side == 1 ? kombi::DIR_ROUNDABOUT_CW : kombi::DIR_ROUNDABOUT_CCW;
 }
+// True when JunctionElementExitAngle (0x5202/0x000B) is present and not an iAP2 "unset" sentinel (+/-1000).
+inline bool hasValidExitAngle(const ManeuverIn& m) {
+    return m.has_exit_angle && m.exit_angle >= -360 && m.exit_angle <= 360;
+}
+// Maps signed iAP2 exit angle (0 = straight, + = right, - = left, +/-180 = back) to BMW KOMBI's
+// 8 anti-clockwise (RHT) roundabout exit glyphs (16..23, car-verified on G30 NBT Evo ID6).
+inline int roundaboutCcwFromAngle(int angle_deg) {
+    int a = angle_deg;
+    while (a > 180)  a -= 360;
+    while (a < -180) a += 360;
+    int mag = a < 0 ? -a : a;
+    if (mag <= 22)  return kombi::DIR_ROUNDABOUT_CCW_STR;
+    if (mag <= 67)  return a > 0 ? kombi::DIR_ROUNDABOUT_CCW_HR : kombi::DIR_ROUNDABOUT_CCW_HL;
+    if (mag <= 112) return a > 0 ? kombi::DIR_ROUNDABOUT_CCW_R  : kombi::DIR_ROUNDABOUT_CCW_L;
+    if (mag <= 157) return a > 0 ? kombi::DIR_ROUNDABOUT_CCW_TR : kombi::DIR_ROUNDABOUT_CCW_TL;
+    return kombi::DIR_ROUNDABOUT_CCW_UTURN;
+}
+// Fallback when no exit angle is provided: 4-arm RHT roundabout heuristic from exit number (1..19).
+inline int roundaboutCcwFromExit(int exit_num) {
+    if (exit_num == 1) return kombi::DIR_ROUNDABOUT_CCW_R;
+    if (exit_num == 2) return kombi::DIR_ROUNDABOUT_CCW_STR;
+    if (exit_num == 3) return kombi::DIR_ROUNDABOUT_CCW_L;
+    if (exit_num >= 4) return kombi::DIR_ROUNDABOUT_CCW_UTURN;
+    return kombi::DIR_ROUNDABOUT_CCW;
+}
+// Resolves a roundabout maneuver to an exit-specific KOMBI direction (16..23) in RHT/unknown,
+// falling back to generic CW (14) in LHT (no clockwise exit-specific codes exist in 0..60).
+inline int roundaboutExitDir(const ManeuverIn& m, int exit_num) {
+    if (m.driving_side == 1) return kombi::DIR_ROUNDABOUT_CW;
+    if (hasValidExitAngle(m)) return roundaboutCcwFromAngle(m.exit_angle);
+    if (exit_num > 0) return roundaboutCcwFromExit(exit_num);
+    return kombi::DIR_ROUNDABOUT_CCW;
+}
 // Ramp side from the exit angle if present, else the traffic-side default (RHT ramps to the right).
 inline bool rampGoesLeft(const ManeuverIn& m) {
-    if (m.has_exit_angle) return m.exit_angle < 0;
+    if (hasValidExitAngle(m)) return m.exit_angle < 0;
     return m.driving_side == 1;   // LHT ramps to the left; RHT/unknown to the right
 }
 
@@ -133,8 +166,9 @@ inline int cpManeuverToKombi(const ManeuverIn& m) {
 
         case IM_ENTER_ROUNDABOUT:
         case IM_EXIT_ROUNDABOUT:
+            return detail::roundaboutExitDir(m, 0);
         case IM_U_TURN_AT_ROUNDABOUT:
-            return detail::roundaboutDir(m.driving_side);
+            return m.driving_side == 1 ? kombi::DIR_ROUNDABOUT_CW : kombi::DIR_ROUNDABOUT_CCW_UTURN;
 
         case IM_ON_RAMP:
             return detail::rampGoesLeft(m) ? kombi::DIR_HIGHWAY_IN_L : kombi::DIR_HIGHWAY_IN_R;
@@ -160,7 +194,7 @@ inline int cpManeuverToKombi(const ManeuverIn& m) {
         default:
             // 28..46 = roundabout exit 1..19
             if (m.type >= IM_ROUNDABOUT_EXIT_1 && m.type <= IM_ROUNDABOUT_EXIT_19)
-                return detail::roundaboutDir(m.driving_side);
+                return detail::roundaboutExitDir(m, m.type - IM_ROUNDABOUT_EXIT_1 + 1);
             return kombi::DIR_STRAIGHT;
     }
 }

@@ -43,13 +43,16 @@ struct CpView {
     bool valid;
     int kombi_dir;        // KOMBI Direction enum
     int roundabout_exit;  // 1..19, else 0
+    bool has_exit_angle;
+    int exit_angle;       // signed degrees from 0x5202/0x000B (diagnostics)
     bool arrival;
     std::string road;         // road to turn into (after-maneuver road), else current road
     std::string dist_text;    // formatted for the KOMBI locale
     int kombi_unit;           // KOMBI Unit byte
     int64_t dist_m;           // metres to the next maneuver (approach logic lives in the Core)
     bool has_dist;
-    CpView() : valid(false), kombi_dir(kombi::DIR_STRAIGHT), roundabout_exit(0), arrival(false),
+    CpView() : valid(false), kombi_dir(kombi::DIR_STRAIGHT), roundabout_exit(0),
+               has_exit_angle(false), exit_angle(0), arrival(false),
                kombi_unit(kombi::U_M), dist_m(0), has_dist(false) {}
 };
 
@@ -117,6 +120,8 @@ public:
         out.valid = true;
         out.kombi_dir = cpManeuverToKombi(mi);
         out.roundabout_exit = cpRoundaboutExit(man->type);
+        out.has_exit_angle = man->has_exit_angle;
+        out.exit_angle = man->exit_angle;
         out.arrival = cpIsArrival(man->type);
         out.road = !man->after_road.empty() ? man->after_road : current_road_;
         if (has_dist_) {
@@ -221,9 +226,13 @@ private:
         uint32_t u;
         int idx = 0;
         if (iap2::tlvU(p, n, iap2::RGM_INDEX, u)) idx = (int)u;
-        CachedManeuver m = maneuvers_[idx];
+        // A 0x5202 with RGM_TYPE is a full maneuver snapshot; reset the slot so stale fields
+        // (especially exit_angle) from an earlier route/maneuver at the same index never leak.
+        uint32_t ty = 0;
+        bool has_type = iap2::tlvU(p, n, iap2::RGM_TYPE, ty);
+        CachedManeuver m = has_type ? CachedManeuver() : maneuvers_[idx];
         m.present = true;
-        if (iap2::tlvU(p, n, iap2::RGM_TYPE, u)) m.type = (int)u;
+        if (has_type) m.type = (int)ty;
         if (iap2::tlvU(p, n, iap2::RGM_DRIVING_SIDE, u)) m.driving_side = (int)u;
         if (iap2::tlvU(p, n, iap2::RGM_DIST_BETWEEN, u)) { m.has_dist_between = true; m.dist_between_m = (int64_t)u; }
         int a;

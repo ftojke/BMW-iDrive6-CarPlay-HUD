@@ -54,6 +54,8 @@ extern "C" void cp_bridge_current(cp_maneuver_t* out) {
     out->valid = 1;
     out->direction = v.kombi_dir;
     out->roundabout_exit = v.roundabout_exit;
+    out->has_exit_angle = v.has_exit_angle ? 1 : 0;
+    out->exit_angle = v.exit_angle;
     out->arrival = v.arrival ? 1 : 0;
     out->unit = v.kombi_unit;
     out->has_distance = v.has_dist ? 1 : 0;

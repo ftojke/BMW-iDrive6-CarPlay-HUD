@@ -22,6 +22,8 @@ typedef struct {
     int      valid;          /* 0 = nothing to show (guidance off / app not supported) */
     int      direction;      /* KOMBI ManeuverDescription enum */
     int      roundabout_exit;/* 1..19, else 0 */
+    int      has_exit_angle; /* 1 if 0x5202/0x000B was present */
+    int      exit_angle;     /* signed degrees from 0x5202/0x000B */
     int      arrival;        /* 1 = destination flag */
     int      unit;           /* KOMBI distance unit byte */
     int      has_distance;

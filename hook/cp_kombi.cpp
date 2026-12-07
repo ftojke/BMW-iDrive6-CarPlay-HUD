@@ -12,6 +12,7 @@
 //   - defined: calls the vendored nbt::kombinav::Graph + KombiClient. The adapter below maps our
 //     cp_maneuver_t (already in KOMBI vocabulary) onto Graph::start/maneuver/distance + client.send.
 #include "cp_bridge.h"
+#include "../src/kombi_defs.hpp"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,7 +71,10 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
     //   1. An unnamed road is " " (never "", which leaves "Main Street" from the Supra template).
     //   2. A missing distance keeps the last shown distance, else "-" (never "", which leaves "600 ft").
     //   3. If the KOMBI rejects an in-place maneuver() update, fall back to a full start() graph.
-    std::string road = (m->road[0] != '\0') ? utf8Prefix(std::string(m->road), 40) : std::string(" ");
+    std::string rawRoad = cp::kombi::formatRoundaboutRoad(
+        (m->road[0] != '\0') ? std::string(m->road) : std::string(),
+        m->roundabout_exit);
+    std::string road = !rawRoad.empty() ? utf8Prefix(rawRoad, 40) : std::string(" ");
     std::string dist = (m->dist_text[0] != '\0') ? utf8Prefix(std::string(m->dist_text), 8) : std::string();
     int unit = m->unit;
     if (dist.empty()) {
@@ -152,10 +156,13 @@ extern "C" int cp_kombi_open(void) {
 extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
     char buf[256];
     if (!m->valid) return;
+    std::string road = cp::kombi::formatRoundaboutRoad(
+        (m->road[0] != '\0') ? std::string(m->road) : std::string(),
+        m->roundabout_exit);
     snprintf(buf, sizeof(buf), "kombi(stub): dir=%d exit=%d arrival=%d %s %s road='%s' lanes=%d",
              m->direction, m->roundabout_exit, m->arrival, m->dist_text,
              m->unit == 0 ? "km" : m->unit == 1 ? "mi" : m->unit == 3 ? "m" : m->unit == 4 ? "yd" : "ft",
-             m->road, m->lane_count);
+             road.c_str(), m->lane_count);
     cp_kombi_log(buf);
 }
 extern "C" void cp_kombi_clear(void) { cp_kombi_log("kombi(stub): clear"); }

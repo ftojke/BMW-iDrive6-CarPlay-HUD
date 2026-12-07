@@ -17,6 +17,10 @@ static bool isValidDir(int d) {
         case kombi::DIR_TIGHT_LEFT: case kombi::DIR_TIGHT_RIGHT: case kombi::DIR_LEFT:
         case kombi::DIR_RIGHT: case kombi::DIR_UTURN_LEFT: case kombi::DIR_UTURN_RIGHT:
         case kombi::DIR_DESTINATION: case kombi::DIR_ROUNDABOUT_CW: case kombi::DIR_ROUNDABOUT_CCW:
+        case kombi::DIR_ROUNDABOUT_CCW_STR: case kombi::DIR_ROUNDABOUT_CCW_HR:
+        case kombi::DIR_ROUNDABOUT_CCW_R: case kombi::DIR_ROUNDABOUT_CCW_TR:
+        case kombi::DIR_ROUNDABOUT_CCW_UTURN: case kombi::DIR_ROUNDABOUT_CCW_TL:
+        case kombi::DIR_ROUNDABOUT_CCW_L: case kombi::DIR_ROUNDABOUT_CCW_HL:
         case kombi::DIR_HIGHWAY_IN_L: case kombi::DIR_HIGHWAY_IN_R: case kombi::DIR_HIGHWAY_OUT_L:
         case kombi::DIR_HIGHWAY_OUT_R: case kombi::DIR_LANE_CHANGE_L: case kombi::DIR_LANE_CHANGE_R:
         case kombi::DIR_FORK_LEFT: case kombi::DIR_FORK_RIGHT:
@@ -67,14 +71,52 @@ static int test_uturn_side() {
 }
 
 static int test_roundabout() {
+    // Generic enter/exit without angle falls back to generic CCW/CW.
     CHECK_EQ(cpManeuverToKombi(mk(IM_ENTER_ROUNDABOUT, 0)), kombi::DIR_ROUNDABOUT_CCW); // RHT
     CHECK_EQ(cpManeuverToKombi(mk(IM_ENTER_ROUNDABOUT, 1)), kombi::DIR_ROUNDABOUT_CW);  // LHT
+    CHECK_EQ(cpManeuverToKombi(mk(IM_ENTER_ROUNDABOUT, 0, true, 90)), kombi::DIR_ROUNDABOUT_CCW_R);
+    CHECK_EQ(cpManeuverToKombi(mk(IM_U_TURN_AT_ROUNDABOUT, 0)), kombi::DIR_ROUNDABOUT_CCW_UTURN);
+    CHECK_EQ(cpManeuverToKombi(mk(IM_U_TURN_AT_ROUNDABOUT, 1)), kombi::DIR_ROUNDABOUT_CW);
+
     // exit number from the 28..46 types
     CHECK_EQ(cpRoundaboutExit(28), 1);
     CHECK_EQ(cpRoundaboutExit(30), 3);
     CHECK_EQ(cpRoundaboutExit(46), 19);
     CHECK_EQ(cpRoundaboutExit(IM_LEFT_TURN), 0);
-    CHECK_EQ(cpManeuverToKombi(mk(30, 0)), kombi::DIR_ROUNDABOUT_CCW);
+
+    // RHT with explicit exit angle: all 8 buckets (16..23) + boundaries + wrap-around.
+    CHECK_EQ(cpManeuverToKombi(mk(29, 0, true,    0)), kombi::DIR_ROUNDABOUT_CCW_STR);
+    CHECK_EQ(cpManeuverToKombi(mk(29, 0, true,   22)), kombi::DIR_ROUNDABOUT_CCW_STR);
+    CHECK_EQ(cpManeuverToKombi(mk(29, 0, true,  -22)), kombi::DIR_ROUNDABOUT_CCW_STR);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,   23)), kombi::DIR_ROUNDABOUT_CCW_HR);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,   45)), kombi::DIR_ROUNDABOUT_CCW_HR);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,   67)), kombi::DIR_ROUNDABOUT_CCW_HR);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,   68)), kombi::DIR_ROUNDABOUT_CCW_R);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,   90)), kombi::DIR_ROUNDABOUT_CCW_R);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,  112)), kombi::DIR_ROUNDABOUT_CCW_R);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,  113)), kombi::DIR_ROUNDABOUT_CCW_TR);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,  135)), kombi::DIR_ROUNDABOUT_CCW_TR);
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0, true,  157)), kombi::DIR_ROUNDABOUT_CCW_TR);
+    CHECK_EQ(cpManeuverToKombi(mk(31, 0, true,  158)), kombi::DIR_ROUNDABOUT_CCW_UTURN);
+    CHECK_EQ(cpManeuverToKombi(mk(31, 0, true,  180)), kombi::DIR_ROUNDABOUT_CCW_UTURN);
+    CHECK_EQ(cpManeuverToKombi(mk(31, 0, true, -180)), kombi::DIR_ROUNDABOUT_CCW_UTURN);
+    CHECK_EQ(cpManeuverToKombi(mk(30, 0, true, -135)), kombi::DIR_ROUNDABOUT_CCW_TL);
+    CHECK_EQ(cpManeuverToKombi(mk(30, 0, true,  -90)), kombi::DIR_ROUNDABOUT_CCW_L);
+    CHECK_EQ(cpManeuverToKombi(mk(30, 0, true,  -45)), kombi::DIR_ROUNDABOUT_CCW_HL);
+    CHECK_EQ(cpManeuverToKombi(mk(30, 0, true,  270)), kombi::DIR_ROUNDABOUT_CCW_L);
+
+    // RHT without exit angle (or +/-1000 sentinel): fallback by exit number (1->R, 2->STR, 3->L, 4+->UTURN).
+    CHECK_EQ(cpManeuverToKombi(mk(28, 0)), kombi::DIR_ROUNDABOUT_CCW_R);
+    CHECK_EQ(cpManeuverToKombi(mk(29, 0)), kombi::DIR_ROUNDABOUT_CCW_STR);
+    CHECK_EQ(cpManeuverToKombi(mk(30, 0)), kombi::DIR_ROUNDABOUT_CCW_L);
+    CHECK_EQ(cpManeuverToKombi(mk(31, 0)), kombi::DIR_ROUNDABOUT_CCW_UTURN);
+    CHECK_EQ(cpManeuverToKombi(mk(32, 0)), kombi::DIR_ROUNDABOUT_CCW_UTURN);
+    CHECK_EQ(cpManeuverToKombi(mk(29, 0, true,  1000)), kombi::DIR_ROUNDABOUT_CCW_STR);
+    CHECK_EQ(cpManeuverToKombi(mk(30, 0, true, -1000)), kombi::DIR_ROUNDABOUT_CCW_L);
+
+    // LHT stays on generic CW (14) even with exit angle or exit number.
+    CHECK_EQ(cpManeuverToKombi(mk(28, 1, true, -90)), kombi::DIR_ROUNDABOUT_CW);
+    CHECK_EQ(cpManeuverToKombi(mk(30, 1)), kombi::DIR_ROUNDABOUT_CW);
     return 0;
 }
 

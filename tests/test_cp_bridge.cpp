@@ -94,10 +94,31 @@ static int test_reroute_then_arrive() {
     return 0;
 }
 
+static int test_roundabout_bridge() {
+    cp_bridge_reset();
+    feed(0x5201, upd(iap2::RS_ROUTE_SET, "Google Maps", 1, 0, 150));
+    std::vector<uint8_t> p = man(0, /*ROUNDABOUT_EXIT_2*/29, "Vojvode Stepe", 0);
+    uint16_t a = (uint16_t)(int16_t)(-90);
+    uint8_t ab[2] = { (uint8_t)(a >> 8), (uint8_t)(a & 0xFF) };
+    iap2::putTlv(p, iap2::RGM_EXIT_ANGLE, ab, 2);
+    feed(0x5202, p);
+    cp_maneuver_t m;
+    cp_bridge_current(&m);
+    CHECK(m.valid);
+    CHECK_EQ(m.direction, kombi::DIR_ROUNDABOUT_CCW_L);
+    CHECK_EQ(m.roundabout_exit, 2);
+    CHECK_EQ(m.has_exit_angle, 1);
+    CHECK_EQ(m.exit_angle, -90);
+    CHECK_STR(std::string(m.road), "Vojvode Stepe");
+    CHECK_STR(kombi::formatRoundaboutRoad(std::string(m.road), m.roundabout_exit), "Exit 2 - Vojvode Stepe");
+    return 0;
+}
+
 int main() {
     test_apple_maps_drive();
     test_old_waze_nothing();
     test_non_rg_ignored();
     test_reroute_then_arrive();
+    test_roundabout_bridge();
     TEST_RETURN();
 }

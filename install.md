@@ -16,7 +16,7 @@
 Copy these 4 files from this repository to the **root** of your FAT32/exFAT USB flash drive:
 
 - `build/libnbt_carplay_hud_real.so`
-- `build/cphud-waze` *(optional — required for Waze HUD/cluster support)*
+- `build/cphud-waze` *(optional - required for Waze HUD/cluster support)*
 - `hook/mm-ipod-wrapper.sh`
 - `hook/iap2_ident.cfgfrag`
 

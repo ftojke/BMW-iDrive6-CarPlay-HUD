@@ -8,11 +8,11 @@ Arrows, roundabouts, distance, and street names appear automatically on the HUD 
 
 ## What's New
 
-- **Waze HUD & Cluster Support (`cphud-waze`)** — Waze does not send route guidance over CarPlay/iAP2 (not even on newer iDrive versions). Our standalone `cphud-waze` sidecar bridges that gap natively on NBT Evo ID6 by reading Waze's on-screen turn banner via QNX `libscreen` and feeding BMW's native KOMBI/HUD arrows:
+- **Waze HUD & Cluster Support (`cphud-waze`)** - Waze does not send route guidance over CarPlay/iAP2 (not even on newer iDrive versions). Our standalone `cphud-waze` sidecar bridges that gap natively on NBT Evo ID6 by reading Waze's on-screen turn banner via QNX `libscreen` and feeding BMW's native KOMBI/HUD arrows:
   - Supports **turns, forks, U-turns, arrival, and roundabouts with exit numbers**, plus distance and street names (with Latin diacritics).
   - Works in **full-screen Waze** and **CarPlay Dashboard split view** (both Day and Night themes).
   - Activates automatically only when Waze is guiding (`~4.7%` CPU, `~3.3 MB` RAM on OMAP5) and stays completely idle (`0%` capture CPU) when Apple Maps or Google Maps is active.
-  - **Note:** Because Waze does not transmit guidance data in the background, **Waze must remain visible on screen — either full-screen or in CarPlay Dashboard split view** — for HUD/cluster updates to display.
+  - **Note:** Because Waze does not transmit guidance data in the background, **Waze must remain visible on screen - either full-screen or in CarPlay Dashboard split view** - for HUD/cluster updates to display.
 
 ---
 

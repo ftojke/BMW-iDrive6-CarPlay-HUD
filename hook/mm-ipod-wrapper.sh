@@ -26,6 +26,16 @@ case "$*" in
             # bt_read thread -> watchdog HU reset). Create /dev/shmem/cphud.debug over SSH to turn full tracing
             # back on for one CarPlay session without redeploying; delete it to return to the quiet production log.
             [ -f /dev/shmem/cphud.debug ] && export NBT_CARPLAY_DEBUG=1
+            # Optional Waze screen-capture sidecar daemon: stays idle (0% capture CPU) unless cp_hook.c writes
+            # "1 <pid>" to /dev/shmem/cphud_waze.ctl (only when sourceSupportsRouteGuidance=NO, e.g. Waze).
+            WAZE_BIN=/opt/aa-cp/cphud-waze
+            if [ -x "$WAZE_BIN" ]; then
+                WAZE_PID=""
+                [ -r /dev/shmem/cphud_waze.pid ] && WAZE_PID=`cat /dev/shmem/cphud_waze.pid 2>/dev/null`
+                if [ -z "$WAZE_PID" ] || ! kill -0 "$WAZE_PID" 2>/dev/null; then
+                    "$WAZE_BIN" </dev/null >/dev/null 2>&1 &
+                fi
+            fi
         fi
         ;;
 esac

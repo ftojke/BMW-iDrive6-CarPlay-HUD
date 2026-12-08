@@ -9,7 +9,7 @@ if (-not (Test-Path $gpp)) { Write-Error "g++ not found at $gpp"; exit 2 }
 $bin = Join-Path $base 'build'
 New-Item -ItemType Directory -Force -Path $bin | Out-Null
 $flags = @('-std=gnu++98','-Wall','-Wextra','-Wno-long-long','-O1')
-$tests = @('test_iap2_rgi','test_cp_maneuver_map','test_cp_rgi_state','test_ident_patch','test_cp_got_patch','test_cp_bridge')
+$tests = @('test_iap2_rgi','test_cp_maneuver_map','test_cp_rgi_state','test_ident_patch','test_cp_got_patch','test_cp_bridge','test_waze_banner')
 
 $fail = 0
 foreach ($tname in $tests) {

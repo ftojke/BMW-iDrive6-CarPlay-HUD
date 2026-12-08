@@ -1,8 +1,18 @@
 # BMW iDrive 6 (NBT Evo) - Native Apple CarPlay HUD & Cluster Turn-by-Turn
 
-Native **Apple CarPlay** turn-by-turn navigation (**Apple Maps**, **Google Maps**, and **Yandex Navi**) on the **Head-Up Display (HUD)** and **digital instrument cluster (KOMBI)** for BMW **NBT Evo ID6** head units.
+Native **Apple CarPlay** turn-by-turn navigation (**Apple Maps**, **Google Maps**, **Yandex Navi**, and **Waze**) on the **Head-Up Display (HUD)** and **digital instrument cluster (KOMBI)** for BMW **NBT Evo ID6** head units.
 
-Arrows, distance, and street names appear automatically on the HUD and cluster whenever a CarPlay route is active, and clear as soon as the route ends.
+Arrows, roundabouts, distance, and street names appear automatically on the HUD and cluster whenever a CarPlay route is active, and clear as soon as the route ends.
+
+---
+
+## What's New
+
+- **Waze HUD & Cluster Support (`cphud-waze`)** — Waze does not send route guidance over CarPlay/iAP2 (not even on newer iDrive versions). Our standalone `cphud-waze` sidecar bridges that gap natively on NBT Evo ID6 by reading Waze's on-screen turn banner via QNX `libscreen` and feeding BMW's native KOMBI/HUD arrows:
+  - Supports **turns, forks, U-turns, arrival, and roundabouts with exit numbers**, plus distance and street names (with Latin diacritics).
+  - Works in **full-screen Waze** and **CarPlay Dashboard split view** (both Day and Night themes).
+  - Activates automatically only when Waze is guiding (`~4.7%` CPU, `~3.3 MB` RAM on OMAP5) and stays completely idle (`0%` capture CPU) when Apple Maps or Google Maps is active.
+  - **Note:** Because Waze does not transmit guidance data in the background, **Waze must remain visible on screen — either full-screen or in CarPlay Dashboard split view** — for HUD/cluster updates to display.
 
 ---
 
@@ -30,10 +40,10 @@ Licensed under the **PolyForm Noncommercial License 1.0.0** ([`LICENSE`](LICENSE
 
 | App | Status | Notes |
 |---|---|---|
-| **Apple Maps** | **Working** | Full turn-by-turn on HUD & cluster |
-| **Google Maps** | **Working** | Full turn-by-turn on HUD & cluster |
-| **Yandex Navi** | **Working** | Full turn-by-turn on HUD & cluster |
-| **Waze** (iOS) | **Not supported by Waze** | iOS Waze currently sends `sourceSupportsRouteGuidance = 0` over iAP2 (no maneuver data). Will work automatically if Waze enables it in a future iOS update. |
+| **Apple Maps** | **Working** | Native iAP2 Route Guidance on HUD & cluster |
+| **Google Maps** | **Working** | Native iAP2 Route Guidance on HUD & cluster |
+| **Yandex Navi** | **Working** | Native iAP2 Route Guidance on HUD & cluster |
+| **Waze** (iOS) | **Working (via `cphud-waze`)** | Reads Waze's turn banner via QNX `libscreen` (turns, forks, roundabouts with exit numbers, distance & street name) in both **full-screen** and **CarPlay Dashboard split view** (Day & Night). **Waze must be visible on screen (full-screen or split view)** because iOS Waze does not send route guidance over iAP2. Automatically idles at 0% capture CPU whenever Apple Maps, Google Maps, or Yandex Navi is active. |
 
 ---
 

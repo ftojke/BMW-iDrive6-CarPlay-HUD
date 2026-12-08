@@ -32,7 +32,16 @@ echo "=== reloc type counts ==="; $P-readelf -r /w/libnbt_carplay_hud_real.so 2>
 echo "=== any REL32? ==="; $P-readelf -r /w/libnbt_carplay_hud_real.so 2>/dev/null | grep -c R_ARM_REL32 || true
 echo "=== still-undefined C++ syms ==="; $P-nm -D -u /w/libnbt_carplay_hud_real.so | grep -E "_ZT|_ZN|_ZSt|__cxa|__gxx|__throw|exception" | head -20 || echo "(none)"
 echo "=== exported dlopen? ==="; $P-nm -D /w/libnbt_carplay_hud_real.so | grep -E " T dlopen" && echo yes || echo NO
+
+echo "=== building cphud-waze ==="
+WXF="-std=gnu++98 -Wall -Wextra -Wno-long-long -Wno-ignored-attributes -O2 -fno-exceptions -fno-rtti -fno-use-cxa-atexit -ffunction-sections -fdata-sections"
+$P-g++ $WXF src/waze_daemon.cpp -static-libstdc++ -static-libgcc -Wl,--gc-sections -lm -o /w/cphud-waze
+$P-strip /w/cphud-waze
+echo "=== cphud-waze size: $(wc -c < /w/cphud-waze)"
+echo "=== cphud-waze NEEDED ==="; $P-readelf -d /w/cphud-waze | grep NEEDED || echo none
+echo "=== cphud-waze undefined C++ syms ==="; $P-nm -D -u /w/cphud-waze | grep -E "_ZT|_ZN|_ZSt|__cxa|__gxx|__throw|exception" | head -20 || echo "(none)"
 '
 cp "$OUT/libnbt_carplay_hud_real.so" "$PROJ/build/libnbt_carplay_hud_real.so"
+cp "$OUT/cphud-waze" "$PROJ/build/cphud-waze"
 echo "=== copied to build/ ; host sha256:"
-sha256sum "$PROJ/build/libnbt_carplay_hud_real.so"
+sha256sum "$PROJ/build/libnbt_carplay_hud_real.so" "$PROJ/build/cphud-waze"

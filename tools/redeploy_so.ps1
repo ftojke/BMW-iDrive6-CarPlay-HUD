@@ -1,47 +1,87 @@
 <#
 .SYNOPSIS
-  Fast redeploy of ONLY the hook .so (wrapper + cfg already installed by go.ps1 -Go). CarPlay must be OFF
-  (a running mm-ipod holds the .so busy). Does not touch mm-ipod/mm-ipod.real/cfg, so the stock backup and
+  Fast redeploy of the hook .so (and optionally cphud-waze + mm-ipod-wrapper.sh when present). CarPlay must
+  be OFF (a running mm-ipod holds the .so busy). Does not touch mm-ipod.real/cfg, so the stock backup and
   rollback stay valid. Keeps the rw window minimal and verifies size + QNX-loadability before returning.
 
 .EXAMPLE
-  .\tools\redeploy_so.ps1            # push build\libnbt_carplay_hud_real.so to /opt/aa-cp
+  .\tools\redeploy_so.ps1            # push build\libnbt_carplay_hud_real.so + build\cphud-waze to /opt/aa-cp
+  .\tools\redeploy_so.ps1 -WithWrapper  # also update /opt/conn/bin/carplay/mm-ipod wrapper (requires mm-ipod.real)
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('omap', 'jacinto')][string]$Board = 'omap',
-    [string]$So
+    [string]$So,
+    [string]$WazeBin,
+    [switch]$WithWrapper
 )
 $ErrorActionPreference = 'Stop'
 $proj = Split-Path -Parent $PSScriptRoot
 if (-not $So) { $So = Join-Path $proj 'build\libnbt_carplay_hud_real.so' }
+if (-not $WazeBin) { $WazeBin = Join-Path $proj 'build\cphud-waze' }
+$wrapper = Join-Path $proj 'hook\mm-ipod-wrapper.sh'
 if (-not (Test-Path $So)) { throw "hook .so not found: $So" }
+$hasWaze = Test-Path $WazeBin
 $hu = Join-Path (Split-Path -Parent $proj) 'tools\hu.ps1'
 if (-not (Test-Path $hu)) { $hu = Join-Path $proj 'tools\hu.ps1' }
 $len = (Get-Item $So).Length
-function HU([string]$cmd, [string]$inFile) {
+function HU([string]$cmd, [string]$inFile, [switch]$AllowFail) {
     $a = @('-ExecutionPolicy', 'Bypass', '-File', $hu, '-Command', $cmd, '-Board', $Board)
     if ($inFile) { $a += @('-InFile', $inFile) }
-    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-    try { & powershell @a 2>&1 | Where-Object { "$_" -notmatch '(Saved|Sent) \d+ bytes|bytes (from|to)' } }
-    finally { $ErrorActionPreference = $old }
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $raw = $null
+        try {
+            $raw = & powershell @a 2>&1
+            $rc = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $old
+        }
+        $filtered = $raw | Where-Object { "$_" -notmatch '(Saved|Sent) \d+ bytes|bytes (from|to)' }
+        if ($rc -eq 0) { return $filtered }
+        if ($attempt -lt 3) {
+            Write-Host "SSH attempt $attempt failed (exit $rc) - retrying in 2s..." -ForegroundColor Yellow
+            Start-Sleep -Seconds 2
+        } else {
+            if ($AllowFail) { return $filtered }
+            $msg = ($raw | Out-String).Trim()
+            throw "HU command failed (exit $rc): $cmd`n$msg"
+        }
+    }
 }
 
 Write-Host "=== redeploy .so ($len bytes) -> /opt/aa-cp/libnbt_carplay_hud.so  (board=$Board)"
+if ($hasWaze) { Write-Host "=== redeploy cphud-waze ($((Get-Item $WazeBin).Length) bytes) -> /opt/aa-cp/cphud-waze" }
 
 # Guard: CarPlay must be off, else the running mm-ipod keeps the .so busy ("Resource busy").
-$procs = (HU 'pidin | grep mm-ipod | grep -v grep') -join "`n"
+$procs = (HU 'pidin | grep mm-ipod | grep -v grep || true') -join "`n"
 if ($procs.Trim()) {
     Write-Host "mm-ipod is RUNNING -> turn CarPlay OFF first, then re-run:" -ForegroundColor Red
     Write-Host $procs
     exit 2
 }
 
-# Minimal rw window: remount, write, chmod, remount ro.
+if ($hasWaze) {
+    HU 'slay -Q cphud-waze 2>/dev/null || true; rm -f /dev/shmem/cphud_waze.pid /dev/shmem/cphud_waze.state.tmp' | Out-Null
+}
+
+# Minimal rw window: remount, write, chmod, remount ro (guaranteed via finally).
 HU 'mount -uw /fs/sda0' | Out-Null
-HU 'cat > /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so' $So | Out-Null
-HU 'chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so' | Out-Null
-HU 'mount -ur /fs/sda0' | Out-Null
+try {
+    HU 'cat > /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so' $So | Out-Null
+    HU 'chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so' | Out-Null
+    if ($hasWaze) {
+        HU 'cat > /fs/sda0/opt/aa-cp/cphud-waze' $WazeBin | Out-Null
+        HU 'chmod 755 /fs/sda0/opt/aa-cp/cphud-waze' | Out-Null
+    }
+    if ($WithWrapper -and (Test-Path $wrapper)) {
+        HU 'cat > /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh' $wrapper | Out-Null
+        HU 'chmod 755 /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh' | Out-Null
+        HU 'test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real && cp /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh /fs/sda0/opt/conn/bin/carplay/mm-ipod && chmod 755 /fs/sda0/opt/conn/bin/carplay/mm-ipod' | Out-Null
+    }
+} finally {
+    HU 'mount -ur /fs/sda0' -AllowFail | Out-Null
+}
 
 # Verify size + that the QNX loader can actually map/relocate it (self-test via the wrapper's gate).
 $ls = (HU 'ls -l /opt/aa-cp/libnbt_carplay_hud.so') -join "`n"
@@ -51,9 +91,16 @@ if ("$onlen" -ne "$len") { Write-Host "SIZE MISMATCH: on-unit=$onlen expected=$l
 
 $self = (HU 'LD_PRELOAD=/opt/aa-cp/libnbt_carplay_hud.so NBT_CARPLAY_SELFTEST=1 /bin/uname; echo rc=$?') -join "`n"
 Write-Host $self
-if ($self -match 'rc=0') {
-    Write-Host "OK: .so redeployed and loads on QNX. Turn CarPlay ON to reload the hook (no HU reboot needed)." -ForegroundColor Green
-} else {
+if ($self -notmatch 'rc=0') {
     Write-Host "SELF-TEST FAILED: the loader rejected the .so. The wrapper will fall back to stock (safe), but the hook won't run." -ForegroundColor Red
     exit 4
 }
+if ($hasWaze) {
+    $wself = (HU '/opt/aa-cp/cphud-waze --selftest; echo rc=$?') -join "`n"
+    Write-Host $wself
+    if ($wself -notmatch 'rc=0') {
+        Write-Host "WAZE SELF-TEST FAILED: cphud-waze did not run cleanly." -ForegroundColor Red
+        exit 5
+    }
+}
+Write-Host "OK: redeployed and verified on QNX. Turn CarPlay ON to reload (no HU reboot needed)." -ForegroundColor Green

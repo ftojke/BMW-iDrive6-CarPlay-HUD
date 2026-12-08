@@ -23,6 +23,7 @@
 #include "cp_got_patch.h"
 #include "cp_bridge.h"
 #include "ident_patch.h"
+#include "../src/waze_ipc.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -31,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* ---- reverse-engineered offsets (ipod-drvr-iap2.so, NBTevo_Y21432J; p0/RE_FINDINGS.md) ---------------- */
@@ -427,8 +429,58 @@ extern void cp_kombi_send(const cp_maneuver_t* m);
 extern void cp_kombi_clear(void);
 extern void cp_kombi_close(void);
 
+static int64_t waze_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+/* Signal standalone cphud-waze daemon via /dev/shmem/cphud_waze.ctl (only writes on transitions).
+ * Includes our PID so cphud-waze drops to idle automatically if mm-ipod exits abruptly. */
+static void waze_set_ctl(int enable) {
+    static int last_ctl = -1;
+    FILE* f;
+    if (enable == last_ctl) return;
+    last_ctl = enable;
+    f = fopen(CP_WAZE_CTL_PATH, "wb");
+    if (!f) return;
+    if (enable) fprintf(f, "1 %ld\n", (long)getpid());
+    else        fprintf(f, "0\n");
+    fclose(f);
+    log_fmt("waze capture ctl -> %d", enable);
+}
+
+/* Read latest validated maneuver written atomically by cphud-waze. Returns 1 if fresh & valid. */
+static int waze_read_maneuver(cp_maneuver_t* out) {
+    cp_waze_state_t st;
+    FILE* f;
+    size_t n;
+    int64_t now_ms, age_ms;
+    memset(out, 0, sizeof(*out));
+    f = fopen(CP_WAZE_STATE_PATH, "rb");
+    if (!f) return 0;
+    n = fread(&st, 1, sizeof(st), f);
+    fclose(f);
+    if (n != sizeof(st)) return 0;
+    if (st.magic != CP_WAZE_STATE_MAGIC || st.version != CP_WAZE_STATE_VERSION) return 0;
+    if (!st.valid) return 0;
+    now_ms = waze_monotonic_ms();
+    age_ms = now_ms - st.ts_ms;
+    if (age_ms < -2000 || age_ms > CP_WAZE_STALE_MS) return 0;
+    out->valid           = 1;
+    out->direction       = st.direction;
+    out->roundabout_exit = st.roundabout_exit;
+    out->arrival         = st.arrival;
+    out->unit            = st.unit;
+    out->has_distance    = (st.dist_text[0] != '\0') ? 1 : 0;
+    out->distance_m      = (long)st.distance_m;
+    strncpy(out->dist_text, st.dist_text, sizeof(out->dist_text) - 1);
+    strncpy(out->road, st.road, sizeof(out->road) - 1);
+    return 1;
+}
+
 static void* worker_main(void* arg) {
-    int kombi_ready = 0, was_on = 0;
+    int kombi_ready = 0, was_on = 0; /* 0=off, 1=native iAP2, 2=Waze screen capture */
     static char last_sent_man[256] = "";
     (void)arg;
     while (!H.quit) {
@@ -436,13 +488,23 @@ static void* worker_main(void* arg) {
         H.tick++;
         if (H.dryrun) {
             /* Stage A: observe only. No 0x5200, no KOMBI connection, no maneuver push. */
+            waze_set_ctl(0);
             if ((H.tick % 25) == 0)
                 log_fmt("DRYRUN state: tr=%d drv=%d armed=%d ctx=%p guid=%d",
                         H.tr_active, H.active, H.send_armed, (void*)H.ctx_candidate,
                         cp_bridge_guidance_on());
             continue;
         }
-        if (H.link_dead) continue;
+        if (H.link_dead) {
+            waze_set_ctl(0);
+            if (was_on == 2 && kombi_ready) {
+                cp_kombi_clear();
+                log_line("guidance cleared (Waze: link closed)");
+                was_on = 0;
+                last_sent_man[0] = '\0';
+            }
+            continue;
+        }
         /* Send 0x5200 from worker_main once armed (after 0x10DA): link_send_message is thread-safe and waits
          * for thread_bt_read to receive the phone's iAP2 ACK (rc=0). Once ACKed (H.sent_5200=1) or streaming
          * (H.got_520x=1), the session-wide subscription is active and we do not re-send. */
@@ -477,12 +539,15 @@ static void* worker_main(void* arg) {
                 log_dbg("[t=%d] maneuver: %s dist='%s'", H.tick, man, cm.dist_text);
             }
         }
-        {   /* ALWAYS-ON per-app capability readout: the moment the phone sends sourceSupportsRouteGuidance
-             * (0x5201 TLV 0x14) for a nav source, log it once. This is the single on-car line that answers
-             * "does Waze / Google Maps actually emit semantic cluster guidance on this phone?" - sourceSupportsRG=NO
-             * means the phone refuses the data and no car-side change can help; YES means our path should show it. */
+        {   /* ALWAYS-ON per-app capability readout + Waze capture gate:
+             * sourceSupportsRG=NO (e.g. Waze) activates cphud-waze screen capture;
+             * sourceSupportsRG=YES (Apple Maps / Google Maps) pauses it immediately (0% capture CPU). */
             static char last_src[160] = "";
             char nm[128]; int known = 0, sup = 0; char cur[160];
+            int rg_fresh = (H.last_rg_tick != 0) && ((H.tick - H.last_rg_tick) <= 150);  /* 150*200ms = 30s */
+            int native_active = cp_bridge_guidance_on() && rg_fresh;
+            int waze_eligible;
+
             cp_bridge_source(nm, (int)sizeof(nm), &known, &sup);
             snprintf(cur, sizeof(cur), "%d|%d|%s", known, sup, nm);
             if (known && strcmp(cur, last_src) != 0) {
@@ -491,42 +556,62 @@ static void* worker_main(void* arg) {
                 log_fmt("nav source: app='%s' sourceSupportsRG=%s (iAP2 0x5201 TLV 0x14)",
                         nm[0] ? nm : "?", sup ? "YES" : "NO");
             }
-        }
-        if (!kombi_ready) continue;
-        /* Show guidance only while the route is guiding AND route-guidance is actually flowing (RG seen within
-         * 30 s). Gating the show on freshness - instead of clearing in a separate branch - makes the stale
-         * case self-limiting: once RG goes stale we clear exactly once and stay cleared until genuinely new RG
-         * arrives (last_rg_tick advances), so there is no ON/cleared flap. Apple Maps sends updates sparsely
-         * between maneuvers (highway cruise can exceed 10 s with no 0x5201), hence 30 s, not a tight window. A
-         * clean end (route_state=0 / 0x5203) drops guidance_on immediately and clears below. */
-        {
-            int rg_fresh = (H.last_rg_tick != 0) && ((H.tick - H.last_rg_tick) <= 150);  /* 150*200ms = 30s */
-            if (cp_bridge_guidance_on() && rg_fresh) {
+
+            waze_eligible = (known && !sup && !native_active) ? 1 : 0;
+            waze_set_ctl(waze_eligible);
+
+            if (!kombi_ready) continue;
+
+            /* Priority 1: Native iAP2 Route Guidance (Apple Maps / Google Maps) always wins. */
+            if (native_active) {
                 cp_maneuver_t m;
                 cp_bridge_current(&m);
                 if (m.valid) {
-                    char cur[256];
-                    /* Push to the KOMBI only when the maneuver/distance actually changes; resending the same
-                     * frame every 200ms floods the cluster's NavNBTEvoController for no visual benefit. */
-                    snprintf(cur, sizeof(cur), "%d|%d|%d|%d|%s|%s", m.direction, m.roundabout_exit, m.arrival,
-                             m.valid, m.road, m.dist_text);
-                    if (!was_on) log_fmt("guidance ON -> KOMBI: %s", cp_bridge_describe());
-                    if (strcmp(cur, last_sent_man) != 0) {
+                    char mkey[256];
+                    snprintf(mkey, sizeof(mkey), "N|%d|%d|%d|%d|%d|%s|%s", m.direction, m.roundabout_exit,
+                             m.arrival, m.unit, m.valid, m.road, m.dist_text);
+                    if (was_on != 1) log_fmt("guidance ON -> KOMBI: %s", cp_bridge_describe());
+                    if (strcmp(mkey, last_sent_man) != 0) {
                         cp_kombi_send(&m);
-                        strncpy(last_sent_man, cur, sizeof(last_sent_man) - 1);
+                        strncpy(last_sent_man, mkey, sizeof(last_sent_man) - 1);
                         last_sent_man[sizeof(last_sent_man) - 1] = '\0';
                     }
                     was_on = 1;
                 }
+            } else if (waze_eligible) {
+                /* Priority 2: Waze screen-capture fallback via standalone cphud-waze daemon. */
+                cp_maneuver_t wm;
+                if (waze_read_maneuver(&wm)) {
+                    char mkey[256];
+                    snprintf(mkey, sizeof(mkey), "W|%d|%d|%d|%d|%d|%s|%s", wm.direction, wm.roundabout_exit,
+                             wm.arrival, wm.unit, wm.valid, wm.road, wm.dist_text);
+                    if (was_on != 2) {
+                        log_fmt("guidance ON (Waze capture) -> KOMBI: dir=%d dist='%s' road='%s'",
+                                wm.direction, wm.dist_text, wm.road);
+                    }
+                    if (strcmp(mkey, last_sent_man) != 0) {
+                        cp_kombi_send(&wm);
+                        strncpy(last_sent_man, mkey, sizeof(last_sent_man) - 1);
+                        last_sent_man[sizeof(last_sent_man) - 1] = '\0';
+                    }
+                    was_on = 2;
+                } else if (was_on) {
+                    cp_kombi_clear();
+                    log_line(was_on == 2 ? "guidance cleared (Waze)" : "guidance cleared");
+                    was_on = 0;
+                    last_sent_man[0] = '\0';
+                }
             } else if (was_on) {
                 cp_kombi_clear();
-                log_line(rg_fresh ? "guidance cleared"
-                                  : "guidance cleared (no RG update for 30s: nav app closed)");
+                if (was_on == 2) log_line("guidance cleared (Waze)");
+                else             log_line(rg_fresh ? "guidance cleared"
+                                                   : "guidance cleared (no RG update for 30s: nav app closed)");
                 was_on = 0;
                 last_sent_man[0] = '\0';
             }
         }
     }
+    waze_set_ctl(0);
     if (kombi_ready) { cp_kombi_clear(); cp_kombi_close(); }
     return 0;
 }

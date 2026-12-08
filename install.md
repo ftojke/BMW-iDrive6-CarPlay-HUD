@@ -13,9 +13,10 @@
 
 ## Step 1: Prepare the USB Drive
 
-Copy these 3 files from this repository to the **root** of your FAT32/exFAT USB flash drive:
+Copy these 4 files from this repository to the **root** of your FAT32/exFAT USB flash drive:
 
 - `build/libnbt_carplay_hud_real.so`
+- `build/cphud-waze` *(optional — required for Waze HUD/cluster support)*
 - `hook/mm-ipod-wrapper.sh`
 - `hook/iap2_ident.cfgfrag`
 
@@ -44,11 +45,13 @@ USB=/mnt/umassXXXXX
 mount -uw /fs/sda0
 mkdir -p /fs/sda0/opt/aa-cp
 cp "$USB/libnbt_carplay_hud_real.so" /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so
+cp "$USB/cphud-waze"                 /fs/sda0/opt/aa-cp/cphud-waze
 cp "$USB/mm-ipod-wrapper.sh"         /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
-chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
+chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so /fs/sda0/opt/aa-cp/cphud-waze /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
 
-# Self-test (must print "QNX" and "rc=0"):
+# Self-tests (must print "QNX" + "rc=0" and "cphud-waze ok" + "rc=0"):
 LD_PRELOAD=/opt/aa-cp/libnbt_carplay_hud.so NBT_CARPLAY_SELFTEST=1 /bin/uname && echo "rc=$?"
+/opt/aa-cp/cphud-waze --selftest && echo "rc=$?"
 
 # Back up stock mm-ipod and install wrapper:
 test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real || mv /fs/sda0/opt/conn/bin/carplay/mm-ipod /fs/sda0/opt/conn/bin/carplay/mm-ipod.real
@@ -63,7 +66,9 @@ grep -q '^\[ident\]' "$CFG" || cat "$USB/iap2_ident.cfgfrag" >> "$CFG"
 mount -ur /fs/sda0
 ```
 
-**Reboot the head unit** (hold the volume knob down for ~30 seconds), connect your iPhone, and start a route in Apple Maps or Google Maps.
+**Reboot the head unit** (hold the volume knob down for ~30 seconds), connect your iPhone, and start a route in **Apple Maps**, **Google Maps**, or **Waze**.
+
+> **Waze note:** Waze must be visible on the CarPlay screen (**full-screen** or **CarPlay Dashboard split view**, Day or Night) for HUD/cluster turns to appear, since iOS Waze does not send route guidance in the background.
 
 ---
 
@@ -72,9 +77,10 @@ mount -ur /fs/sda0
 To revert everything back to 100% factory stock over SSH:
 
 ```sh
+slay -Q cphud-waze 2>/dev/null || true
 mount -uw /fs/sda0
 test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real && mv -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real /fs/sda0/opt/conn/bin/carplay/mm-ipod
-rm -rf /fs/sda0/opt/aa-cp
+rm -rf /fs/sda0/opt/aa-cp /var/opt/aa-cp
 test -f /var/opt/conn/carplay/iap2_Wifi.cfg.orig && cp /var/opt/conn/carplay/iap2_Wifi.cfg.orig /var/opt/conn/carplay/iap2_Wifi.cfg && rm /var/opt/conn/carplay/iap2_Wifi.cfg.orig
 mount -ur /fs/sda0
 ```

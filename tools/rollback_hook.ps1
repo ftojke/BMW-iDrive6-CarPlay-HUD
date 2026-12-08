@@ -12,13 +12,13 @@ function HU($cmd) { if ($Apply) { & $hu $cmd } else { Write-Host "  [DRY] hu> $c
 Write-Host "CarPlay->HUD rollback  (Apply=$Apply)"
 Write-Host "Restores /opt/conn/bin/carplay/mm-ipod from mm-ipod.real and removes /opt/aa-cp.`n"
 
-# stop a running hooked instance (harmless if not running); the daemon is not auto-restarted (MaxProcessRestarts=0)
-HU 'for p in `pidin | grep mm-ipod | grep -v grep | awk "{print \$1}"`; do slay -Q $p 2>/dev/null; done'
+# stop running hooked instances (harmless if not running); mm-ipod is not auto-restarted (MaxProcessRestarts=0)
+HU 'for p in `pidin | grep -E "mm-ipod|cphud-waze" | grep -v grep | awk "{print \$1}"`; do slay -Q $p 2>/dev/null; done'
 
 HU 'mount -uw /fs/sda0'
 # restore the stock binary over the wrapper, only if the backup rename exists
 HU 'test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real && mv -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real /fs/sda0/opt/conn/bin/carplay/mm-ipod'
-HU 'rm -rf /fs/sda0/opt/aa-cp'
+HU 'rm -rf /fs/sda0/opt/aa-cp /var/opt/aa-cp'
 # restore the stock CarPlay Wi-Fi iAP2 config (removes the [ident] route-guidance declaration)
 HU 'test -f /var/opt/conn/carplay/iap2_Wifi.cfg.orig && cp /var/opt/conn/carplay/iap2_Wifi.cfg.orig /var/opt/conn/carplay/iap2_Wifi.cfg && rm /var/opt/conn/carplay/iap2_Wifi.cfg.orig'
 HU 'sync'

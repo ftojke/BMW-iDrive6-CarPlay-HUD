@@ -13,7 +13,7 @@ Write-Host "CarPlay->HUD rollback  (Apply=$Apply)"
 Write-Host "Restores /opt/conn/bin/carplay/mm-ipod from mm-ipod.real and removes /opt/aa-cp.`n"
 
 # stop running hooked instances (harmless if not running); mm-ipod is not auto-restarted (MaxProcessRestarts=0)
-HU 'for p in `pidin | grep -E "mm-ipod|cphud-waze" | grep -v grep | awk "{print \$1}"`; do slay -Q $p 2>/dev/null; done'
+HU 'slay -s TERM -Q cphud-hg 2>/dev/null || true; sleep 1; for p in `pidin | grep -E "mm-ipod|cphud-waze|cphud-hg" | grep -v grep | awk "{print \$1}"`; do slay -Q $p 2>/dev/null; done; rm -f /dev/shmem/cphud_hg.* /dev/shmem/cphud_waze.*'
 
 HU 'mount -uw /fs/sda0'
 # restore the stock binary over the wrapper, only if the backup rename exists

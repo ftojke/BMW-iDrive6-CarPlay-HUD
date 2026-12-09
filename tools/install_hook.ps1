@@ -16,9 +16,10 @@
 # (tools\qnx_build_hook.sh -> /root/cp_hook_build/libnbt_carplay_hud_real.so, copied to .\build\ via -FetchSo).
 param(
     [switch]$Apply,
-    [switch]$FetchSo,                               # copy the freshly built .so + cphud-waze out of WSL into .\build\
+    [switch]$FetchSo,                               # copy the freshly built .so + sidecars out of WSL into .\build\
     [string]$So = "$PSScriptRoot\..\build\libnbt_carplay_hud_real.so",
-    [string]$WazeBin = "$PSScriptRoot\..\build\cphud-waze"
+    [string]$WazeBin = "$PSScriptRoot\..\build\cphud-waze",
+    [string]$HgBin = "$PSScriptRoot\..\build\cphud-hg"
 )
 $ErrorActionPreference = 'Stop'
 $hu   = Join-Path $PSScriptRoot 'hu.ps1'
@@ -35,16 +36,18 @@ function HU($cmd) {
 if ($FetchSo) {
     New-Item -ItemType Directory -Force -Path (Split-Path $So) | Out-Null
     $dstWsl = (Resolve-Path (Split-Path $So)).Path -replace '\\','/' -replace 'C:','/mnt/c'
-    wsl.exe -d Ubuntu-24.04 -u root -- bash -c "cp /root/cp_hook_build/libnbt_carplay_hud_real.so '$dstWsl/'; [ -f /root/cp_hook_build/cphud-waze ] && cp /root/cp_hook_build/cphud-waze '$dstWsl/'" 2>&1 | Out-Null
+    wsl.exe -d Ubuntu-24.04 -u root -- bash -c "cp /root/cp_hook_build/libnbt_carplay_hud_real.so '$dstWsl/'; [ -f /root/cp_hook_build/cphud-waze ] && cp /root/cp_hook_build/cphud-waze '$dstWsl/'; [ -f /root/cp_hook_build/cphud-hg ] && cp /root/cp_hook_build/cphud-hg '$dstWsl/'" 2>&1 | Out-Null
 }
 
 if (-not (Test-Path $So)) { throw "hook .so not found: $So  (build it with tools\build_real_v2.sh, then -FetchSo)" }
 if (-not (Test-Path $wrapper)) { throw "wrapper not found: $wrapper" }
 $hasWaze = Test-Path $WazeBin
+$hasHg   = Test-Path $HgBin
 
 Say ("CarPlay->HUD install  (Apply=$Apply)")
 Say ("  hook .so : $So  ($((Get-Item $So).Length) bytes)")
 if ($hasWaze) { Say ("  waze bin : $WazeBin  ($((Get-Item $WazeBin).Length) bytes)") }
+if ($hasHg)   { Say ("  hg bin   : $HgBin  ($((Get-Item $HgBin).Length) bytes)") }
 Say ("  wrapper  : $wrapper")
 Say ("  backups  : $backupDir")
 Say ""
@@ -70,10 +73,16 @@ if ($Apply) {
         & $hu 'cat > /fs/sda0/opt/aa-cp/cphud-waze' -InFile $WazeBin | Out-Null
         & $hu 'chmod 755 /fs/sda0/opt/aa-cp/cphud-waze' | Out-Null
     }
+    if ($hasHg) {
+        & $hu 'for p in `pidin | grep cphud-hg | grep -v grep | awk "{print \$1}"`; do slay -s TERM -Q $p 2>/dev/null; done; sleep 1; rm -f /dev/shmem/cphud_hg.pid /dev/shmem/cphud_hg.ready' | Out-Null
+        & $hu 'cat > /fs/sda0/opt/aa-cp/cphud-hg' -InFile $HgBin | Out-Null
+        & $hu 'chmod 755 /fs/sda0/opt/aa-cp/cphud-hg' | Out-Null
+    }
 } else {
     Say "  [DRY] upload $So -> /opt/aa-cp/libnbt_carplay_hud.so"
     Say "  [DRY] upload $wrapper -> /opt/aa-cp/mm-ipod-wrapper.sh"
     if ($hasWaze) { Say "  [DRY] upload $WazeBin -> /opt/aa-cp/cphud-waze" }
+    if ($hasHg)   { Say "  [DRY] upload $HgBin -> /opt/aa-cp/cphud-hg" }
 }
 HU 'chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh'
 # rename stock aside and drop the wrapper in its place (atomic-ish: mv then cp)

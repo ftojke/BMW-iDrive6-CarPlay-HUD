@@ -234,22 +234,21 @@ static void testSyntheticIcons() {
         CHECK_EQ(dir, DIR_ROUNDABOUT_CCW_UTURN);
         CHECK_EQ(rb, 4);
     }
-    // 11d. Frosted dark-glass split-screen fork right (bold right=250 + dim straight=155 on bg=74 vs card bg=60)
+    // 11d. Frosted dark-glass split-screen highway/slip-lane exit right
+    // (bold 45-deg right=250 + dim straight-ahead continuation=155 on bg=74 vs card bg=60 -> DIR_HIGHWAY_OUT_R)
     {
         Canvas c(84, 88);
         for (int y = 0; y < 88; ++y)
             for (int x = 0; x < 84; ++x)
                 c.setPx(x, y, 74, 72, 78);
-        // Dimmed inactive straight branch (L=155 -> delta=95 vs card bg=60, but v=0.45 < 0.56 vs local_bg=74!)
         c.drawThickLine(34, 50, 34, 22, 3.0f, 155);
         c.drawArrowHead(34, 14, 0.0f, 10.0f, 155);
-        // Bold active right-fork branch
         c.drawThickLine(34, 78, 34, 48, 3.5f, 250);
         c.drawThickLine(34, 48, 56, 26, 3.5f, 250);
         c.drawArrowHead(62, 20, 45.0f, 12.0f, 250);
         int dir = 0, rb = 0; bool arr = false; float ang = 0.0f;
         CHECK(detail::classifyIcon(c.view(), 0, 0, 84, 88, true, 60, dir, rb, arr, ang));
-        CHECK_EQ(dir, DIR_FORK_RIGHT);
+        CHECK_EQ(dir, DIR_HIGHWAY_OUT_R);
     }
     // 11e. Daytime broken-arc split-screen roundabout (3 dark arcs + centered digit on white glass)
     {
@@ -463,6 +462,11 @@ static void testOcrRegressions() {
         c.drawRing(78, 21, 5.5f, 10.5f, 255);
         c.drawRing(78, 41, 6.0f, 11.5f, 255);
 
+        // '9' (x=99..124, y=10..52): closed upper loop (closed left wall at y=16..26) + open lower left
+        c.drawRing(111, 22, 5.5f, 10.5f, 255);
+        c.drawThickLine(120, 22, 120, 48, 3.0f, 255);
+        c.drawThickLine(103, 50, 120, 48, 2.8f, 255);
+
         // Stray noise blobs far to the right (wide flat bars -> low OCR score, must NOT add trailing ' ')
         c.drawThickLine(160, 25, 190, 25, 1.5f, 255);
         c.drawThickLine(210, 40, 232, 40, 1.5f, 255);
@@ -470,8 +474,25 @@ static void testOcrRegressions() {
         float avg = 0.0f;
         std::string txt = detail::ocrLine(c.view(), 0, 0, 240, 64, true, 33,
                                           kDistTemplates, kDistCount, false, avg);
-        CHECK_STR(txt, "138");
+        CHECK_STR(txt, "1389");
         CHECK(txt.empty() || txt[txt.size() - 1] != ' ');
+    }
+
+    // 3. Daytime high-gradient junction stub (up to 72% contrast near stem) + shifted L1 card
+    {
+        // High-gradient straight stub fading from 180 (near join) to 50 (top) on white bg=250
+        // must separate cleanly from black (5) 45-deg exit arrow -> DIR_HIGHWAY_OUT_R
+        Canvas c(84, 88, 250);
+        for (int y = 18; y <= 46; ++y) {
+            uint8_t L = (uint8_t)(220 - (y - 18) * 5); // down to L=80 (v=0.68) right above join!
+            for (int x = 31; x <= 37; ++x) c.setPx(x, y, L, L, L);
+        }
+        c.drawThickLine(34, 78, 34, 46, 3.2f, 5);
+        c.drawThickLine(34, 46, 56, 24, 3.2f, 5);
+        c.drawArrowHead(62, 18, 45.0f, 12.0f, 5);
+        int dir = 0, rb = 0; bool arr = false; float ang = 0.0f;
+        CHECK(detail::classifyIcon(c.view(), 0, 0, 84, 88, false, 250, dir, rb, arr, ang));
+        CHECK_EQ(dir, DIR_HIGHWAY_OUT_R);
     }
 }
 

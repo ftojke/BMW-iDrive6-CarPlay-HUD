@@ -8,10 +8,16 @@ Arrows, roundabouts, distance, and street names appear automatically on the HUD 
 
 ## What's New
 
-- **Waze HUD & Cluster Support (`cphud-waze`)** - Waze does not send route guidance over CarPlay/iAP2 (not even on newer iDrive versions). Our standalone `cphud-waze` sidecar bridges that gap natively on NBT Evo ID6 by reading Waze's on-screen turn banner via QNX `libscreen` and feeding BMW's native KOMBI/HUD arrows:
-  - Supports **turns, forks, U-turns, arrival, and roundabouts with exit numbers**, plus distance and street names (with Latin diacritics).
-  - Works in **full-screen Waze** and **CarPlay Dashboard split view** (both Day and Night themes).
-  - Activates automatically only when Waze is guiding (`~4.7%` CPU, `~3.3 MB` RAM on OMAP5) and stays completely idle (`0%` capture CPU) when Apple Maps or Google Maps is active.
+- **Turn Countdown Progress Bar & High-Guidance View (`cphud-hg`)** - Within `<= 220 m` of an upcoming maneuver, the HUD automatically switches from the compact arrow to BMW's native High-Guidance view (`GS 3`), showing a cleaner perspective lane graphic, crisp anti-aliased arrows (turns, highway exits, forks, U-turns, and roundabouts with exit numbers), and a live BMW-amber countdown progress bar draining smoothly to `0 m`.
+  - Works across **all** supported apps (**Apple Maps**, **Google Maps**, **Yandex Navi**, and **Waze**).
+  - Pure black background renders 100% transparent on the windshield.
+  - Stays completely idle (`0%` CPU) when no route is active, and falls back automatically to standard HUD arrows if disabled or unsupported.
+
+![High-Guidance HUD Preview](assets/high-guidance-preview.png)
+
+- **Waze HUD & Cluster Support (`cphud-waze`)** - Improved daytime banner recognition (dynamic distance/icon tracking during banner animations, better highway exit vs. fork distinction, and 2-line street name support) alongside full-screen and CarPlay Dashboard split-view support (Day & Night).
+  - Supports **turns, forks, exits, U-turns, arrival, and roundabouts with exit numbers**, plus distance and street names (with Latin diacritics).
+  - Activates automatically only when Waze is guiding (`~4.5%` CPU, `~3.4 MB` RAM on OMAP5) and stays completely idle (`0%` capture CPU) when Apple Maps, Google Maps, or Yandex Navi is active.
   - **Note:** Because Waze does not transmit guidance data in the background, **Waze must remain visible on screen - either full-screen or in CarPlay Dashboard split view** - for HUD/cluster updates to display.
 
 ---

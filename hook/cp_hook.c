@@ -568,8 +568,9 @@ static void* worker_main(void* arg) {
                 cp_bridge_current(&m);
                 if (m.valid) {
                     char mkey[256];
-                    snprintf(mkey, sizeof(mkey), "N|%d|%d|%d|%d|%d|%s|%s", m.direction, m.roundabout_exit,
-                             m.arrival, m.unit, m.valid, m.road, m.dist_text);
+                    long dm = (m.has_distance && m.distance_m >= 0 && m.distance_m <= 450) ? m.distance_m : -1L;
+                    snprintf(mkey, sizeof(mkey), "N|%d|%d|%d|%d|%d|%ld|%s|%s", m.direction, m.roundabout_exit,
+                             m.arrival, m.unit, m.valid, dm, m.road, m.dist_text);
                     if (was_on != 1) log_fmt("guidance ON -> KOMBI: %s", cp_bridge_describe());
                     if (strcmp(mkey, last_sent_man) != 0) {
                         cp_kombi_send(&m);
@@ -583,8 +584,9 @@ static void* worker_main(void* arg) {
                 cp_maneuver_t wm;
                 if (waze_read_maneuver(&wm)) {
                     char mkey[256];
-                    snprintf(mkey, sizeof(mkey), "W|%d|%d|%d|%d|%d|%s|%s", wm.direction, wm.roundabout_exit,
-                             wm.arrival, wm.unit, wm.valid, wm.road, wm.dist_text);
+                    long dm = (wm.has_distance && wm.distance_m >= 0 && wm.distance_m <= 450) ? wm.distance_m : -1L;
+                    snprintf(mkey, sizeof(mkey), "W|%d|%d|%d|%d|%d|%ld|%s|%s", wm.direction, wm.roundabout_exit,
+                             wm.arrival, wm.unit, wm.valid, dm, wm.road, wm.dist_text);
                     if (was_on != 2) {
                         log_fmt("guidance ON (Waze capture) -> KOMBI: dir=%d dist='%s' road='%s'",
                                 wm.direction, wm.dist_text, wm.road);

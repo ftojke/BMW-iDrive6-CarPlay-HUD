@@ -13,15 +13,18 @@ param(
     [ValidateSet('omap', 'jacinto')][string]$Board = 'omap',
     [string]$So,
     [string]$WazeBin,
+    [string]$HgBin,
     [switch]$WithWrapper
 )
 $ErrorActionPreference = 'Stop'
 $proj = Split-Path -Parent $PSScriptRoot
-if (-not $So) { $So = Join-Path $proj 'build\libnbt_carplay_hud_real.so' }
+if (-not $So)      { $So      = Join-Path $proj 'build\libnbt_carplay_hud_real.so' }
 if (-not $WazeBin) { $WazeBin = Join-Path $proj 'build\cphud-waze' }
+if (-not $HgBin)   { $HgBin   = Join-Path $proj 'build\cphud-hg' }
 $wrapper = Join-Path $proj 'hook\mm-ipod-wrapper.sh'
 if (-not (Test-Path $So)) { throw "hook .so not found: $So" }
 $hasWaze = Test-Path $WazeBin
+$hasHg   = Test-Path $HgBin
 $hu = Join-Path (Split-Path -Parent $proj) 'tools\hu.ps1'
 if (-not (Test-Path $hu)) { $hu = Join-Path $proj 'tools\hu.ps1' }
 $len = (Get-Item $So).Length
@@ -52,6 +55,7 @@ function HU([string]$cmd, [string]$inFile, [switch]$AllowFail) {
 
 Write-Host "=== redeploy .so ($len bytes) -> /opt/aa-cp/libnbt_carplay_hud.so  (board=$Board)"
 if ($hasWaze) { Write-Host "=== redeploy cphud-waze ($((Get-Item $WazeBin).Length) bytes) -> /opt/aa-cp/cphud-waze" }
+if ($hasHg)   { Write-Host "=== redeploy cphud-hg ($((Get-Item $HgBin).Length) bytes) -> /opt/aa-cp/cphud-hg" }
 
 # Guard: CarPlay must be off, else the running mm-ipod keeps the .so busy ("Resource busy").
 $procs = (HU 'pidin | grep mm-ipod | grep -v grep || true') -join "`n"
@@ -64,6 +68,9 @@ if ($procs.Trim()) {
 if ($hasWaze) {
     HU 'slay -Q cphud-waze 2>/dev/null || true; rm -f /dev/shmem/cphud_waze.pid /dev/shmem/cphud_waze.state.tmp' | Out-Null
 }
+if ($hasHg) {
+    HU 'slay -s TERM -Q cphud-hg 2>/dev/null || true; sleep 1; slay -Q cphud-hg 2>/dev/null || true; rm -f /dev/shmem/cphud_hg.pid /dev/shmem/cphud_hg.ready' | Out-Null
+}
 
 # Minimal rw window: remount, write, chmod, remount ro (guaranteed via finally).
 HU 'mount -uw /fs/sda0' | Out-Null
@@ -73,6 +80,10 @@ try {
     if ($hasWaze) {
         HU 'cat > /fs/sda0/opt/aa-cp/cphud-waze' $WazeBin | Out-Null
         HU 'chmod 755 /fs/sda0/opt/aa-cp/cphud-waze' | Out-Null
+    }
+    if ($hasHg) {
+        HU 'cat > /fs/sda0/opt/aa-cp/cphud-hg' $HgBin | Out-Null
+        HU 'chmod 755 /fs/sda0/opt/aa-cp/cphud-hg' | Out-Null
     }
     if ($WithWrapper -and (Test-Path $wrapper)) {
         HU 'cat > /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh' $wrapper | Out-Null
@@ -101,6 +112,14 @@ if ($hasWaze) {
     if ($wself -notmatch 'rc=0') {
         Write-Host "WAZE SELF-TEST FAILED: cphud-waze did not run cleanly." -ForegroundColor Red
         exit 5
+    }
+}
+if ($hasHg) {
+    $hself = (HU '/opt/aa-cp/cphud-hg --selftest; echo rc=$?') -join "`n"
+    Write-Host $hself
+    if ($hself -notmatch 'rc=0') {
+        Write-Host "HG SELF-TEST FAILED: cphud-hg did not run cleanly." -ForegroundColor Red
+        exit 6
     }
 }
 Write-Host "OK: redeployed and verified on QNX. Turn CarPlay ON to reload (no HU reboot needed)." -ForegroundColor Green

@@ -40,8 +40,16 @@ $P-strip /w/cphud-waze
 echo "=== cphud-waze size: $(wc -c < /w/cphud-waze)"
 echo "=== cphud-waze NEEDED ==="; $P-readelf -d /w/cphud-waze | grep NEEDED || echo none
 echo "=== cphud-waze undefined C++ syms ==="; $P-nm -D -u /w/cphud-waze | grep -E "_ZT|_ZN|_ZSt|__cxa|__gxx|__throw|exception" | head -20 || echo "(none)"
+
+echo "=== building cphud-hg ==="
+$P-g++ $WXF src/hg_daemon.cpp hook/kombi/kombi_client.cpp -static-libstdc++ -static-libgcc -Wl,--gc-sections -lsocket -lm -o /w/cphud-hg
+$P-strip /w/cphud-hg
+echo "=== cphud-hg size: $(wc -c < /w/cphud-hg)"
+echo "=== cphud-hg NEEDED ==="; $P-readelf -d /w/cphud-hg | grep NEEDED || echo none
+echo "=== cphud-hg undefined C++ syms ==="; $P-nm -D -u /w/cphud-hg | grep -E "_ZT|_ZN|_ZSt|__cxa|__gxx|__throw|exception" | head -20 || echo "(none)"
 '
 cp "$OUT/libnbt_carplay_hud_real.so" "$PROJ/build/libnbt_carplay_hud_real.so"
 cp "$OUT/cphud-waze" "$PROJ/build/cphud-waze"
+cp "$OUT/cphud-hg" "$PROJ/build/cphud-hg"
 echo "=== copied to build/ ; host sha256:"
-sha256sum "$PROJ/build/libnbt_carplay_hud_real.so" "$PROJ/build/cphud-waze"
+sha256sum "$PROJ/build/libnbt_carplay_hud_real.so" "$PROJ/build/cphud-waze" "$PROJ/build/cphud-hg"

@@ -13,10 +13,19 @@
 //     cp_maneuver_t (already in KOMBI vocabulary) onto Graph::start/maneuver/distance + client.send.
 #include "cp_bridge.h"
 #include "../src/kombi_defs.hpp"
+#include "../src/hg_ipc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#endif
 
 static void cp_kombi_log(const char* s) {
     const char* p = getenv("NBT_CARPLAY_LOG");
@@ -45,6 +54,71 @@ std::string  g_lastRoad;
 std::string  g_lastDist;
 int          g_lastDir = -1;
 int          g_lastUnit = -1;
+uint32_t     g_hgSeq = 0;
+bool         g_delegatedToHg = false;
+
+void publishHgState(const cp_maneuver_t* m, bool active) {
+    cp_hg_state_t st;
+    memset(&st, 0, sizeof(st));
+    uint32_t seq = ++g_hgSeq;
+    if (seq == 0) seq = ++g_hgSeq;
+    st.magic     = CP_HG_STATE_MAGIC;
+    st.version   = CP_HG_STATE_VERSION;
+    st.active    = active ? 1u : 0u;
+    st.seq_begin = seq;
+#ifndef _WIN32
+    st.owner_pid = (int32_t)getpid();
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        st.ts_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+    }
+#endif
+    if (active && m && m->valid) {
+        st.direction       = m->direction;
+        st.roundabout_exit = m->roundabout_exit;
+        st.has_exit_angle  = m->has_exit_angle;
+        st.exit_angle      = m->exit_angle;
+        st.arrival         = m->arrival;
+        st.unit            = m->unit;
+        st.has_distance    = m->has_distance;
+        st.distance_m      = (int32_t)m->distance_m;
+        st.lane_count      = (m->lane_count > 8) ? 8 : (m->lane_count < 0 ? 0 : m->lane_count);
+        for (int i = 0; i < st.lane_count; ++i) {
+            st.lane_kind[i]  = m->lane_kind[i];
+            st.lane_arrow[i] = m->lane_arrow[i];
+        }
+        strncpy(st.dist_text, m->dist_text, sizeof(st.dist_text) - 1);
+        strncpy(st.road, m->road, sizeof(st.road) - 1);
+    }
+    st.seq_end = seq;
+#ifndef _WIN32
+    int fd = open(CP_HG_STATE_PATH, O_WRONLY | O_CREAT, 0666);
+    if (fd >= 0) {
+        ssize_t wr = pwrite(fd, &st, sizeof(st), 0);
+        (void)wr;
+        close(fd);
+    }
+#endif
+}
+
+bool isHgSidecarReady() {
+#ifdef _WIN32
+    return false;
+#else
+    const char* e = getenv("NBT_CARPLAY_HG");
+    if (e && e[0] == '0') return false;
+    FILE* f = fopen(CP_HG_READY_PATH, "rb");
+    if (!f) return false;
+    char buf[64];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    int en = 0;
+    long pid = 0;
+    if (sscanf(buf, "%d %ld", &en, &pid) != 2 || en != 1 || pid <= 1) return false;
+    return (kill((pid_t)pid, 0) == 0 || errno == EPERM);
+#endif
+}
 
 // cp_maneuver_t -> the KombiLanes the graph builder expects.
 KombiLanes toLanes(const cp_maneuver_t* m) {
@@ -66,7 +140,28 @@ extern "C" int cp_kombi_open(void) {
 }
 
 extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
-    if (!g_client || !g_graph || !m->valid) return;
+    if (!g_client || !g_graph || !m || !m->valid) return;
+    publishHgState(m, true);
+    if (isHgSidecarReady()) {
+        if (!g_delegatedToHg) {
+            cp_kombi_log("kombi: delegating output to cphud-hg sidecar");
+            g_delegatedToHg = true;
+        }
+        if (g_shown) {
+            g_client->close();
+            g_shown     = false;
+            g_inplaceOk = true;
+            g_lastDir   = -1;
+            g_lastUnit  = -1;
+            g_lastRoad.clear();
+            g_lastDist.clear();
+        }
+        return;
+    }
+    if (g_delegatedToHg) {
+        cp_kombi_log("kombi: cphud-hg inactive, resuming direct GS 2 output");
+        g_delegatedToHg = false;
+    }
     // Match NBT-AAD nav_core.cpp + j29_display.cpp:
     //   1. An unnamed road is " " (never "", which leaves "Main Street" from the Supra template).
     //   2. A missing distance keeps the last shown distance, else "-" (never "", which leaves "600 ft").
@@ -131,6 +226,8 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
 }
 
 extern "C" void cp_kombi_clear(void) {
+    publishHgState(0, false);
+    g_delegatedToHg = false;
     if (!g_client || !g_graph || !g_shown) return;
     g_client->cancel(*g_graph);
     g_shown     = false;
@@ -143,6 +240,7 @@ extern "C" void cp_kombi_clear(void) {
 }
 
 extern "C" void cp_kombi_close(void) {
+    publishHgState(0, false);
     delete g_client; g_client = 0;
     delete g_graph;  g_graph = 0;
 }

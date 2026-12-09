@@ -187,9 +187,10 @@ inline float matchGlyph(const std::vector<float>& soft, int rw,
 
     const char* best_ch = "?";
     float best_score = -9.0f;
-    float score_3 = -9.0f, score_8 = -9.0f;
+    float score_3 = -9.0f, score_8 = -9.0f, score_9 = -9.0f;
     const char* ptr_3 = 0;
     const char* ptr_8 = 0;
+    const char* ptr_9 = 0;
 
     for (int t = 0; t < count; ++t) {
         const GlyphTemplate& gt = tmpls[t];
@@ -212,17 +213,18 @@ inline float matchGlyph(const std::vector<float>& soft, int rw,
         float s = ncc - pen;
         if (gt.utf8[0] == '3' && gt.utf8[1] == '\0') { score_3 = s; ptr_3 = gt.utf8; }
         if (gt.utf8[0] == '8' && gt.utf8[1] == '\0') { score_8 = s; ptr_8 = gt.utf8; }
+        if (gt.utf8[0] == '9' && gt.utf8[1] == '\0') { score_9 = s; ptr_9 = gt.utf8; }
         if (s > best_score) {
             best_score = s;
             best_ch = gt.utf8;
         }
     }
 
-    // Structural '3' vs '8' disambiguation: '8' has closed left walls in rows 4..5
-    // and 10..11 (cols 0..2), whereas '3' is open on the left in both bands.
-    if (ptr_3 && ptr_8 &&
-        ((best_ch[0] == '3' || best_ch[0] == '8') && best_ch[1] == '\0') &&
-        fabsf(score_3 - score_8) < 0.25f) {
+    // Structural '3' vs '8' vs '9' disambiguation using left-wall ink density:
+    //   - '8': closed left wall in both upper (rows 4..5) and lower (rows 10..11) bands
+    //   - '9': closed left wall in upper band (rows 3..6), open in lower band (rows 10..12)
+    //   - '3': open on the left in both bands
+    if (best_ch[1] == '\0' && (best_ch[0] == '3' || best_ch[0] == '8' || best_ch[0] == '9')) {
         float ul = 0.0f, ll = 0.0f;
         for (int gx = 0; gx < 3; ++gx) {
             ul += raw[4 * kGlyphGrid + gx] + raw[5 * kGlyphGrid + gx];
@@ -230,12 +232,22 @@ inline float matchGlyph(const std::vector<float>& soft, int rw,
         }
         ul /= 6.0f;
         ll /= 6.0f;
-        if (ul < 0.38f && ll < 0.55f) {
-            best_ch = ptr_3;
-            if (score_3 > best_score) best_score = score_3;
-        } else if (ul > 0.45f && ll > 0.65f) {
-            best_ch = ptr_8;
-            if (score_8 > best_score) best_score = score_8;
+        if (ptr_9 && ptr_3 && (best_ch[0] == '3' || best_ch[0] == '9') && fabsf(score_9 - score_3) < 0.25f) {
+            if (ul > 0.52f && ll < 0.45f) {
+                best_ch = ptr_9;
+                if (score_9 > best_score) best_score = score_9;
+            } else if (ul < 0.38f) {
+                best_ch = ptr_3;
+                if (score_3 > best_score) best_score = score_3;
+            }
+        } else if (ptr_3 && ptr_8 && (best_ch[0] == '3' || best_ch[0] == '8') && fabsf(score_3 - score_8) < 0.25f) {
+            if (ul < 0.38f && ll < 0.55f) {
+                best_ch = ptr_3;
+                if (score_3 > best_score) best_score = score_3;
+            } else if (ul > 0.45f && ll > 0.65f) {
+                best_ch = ptr_8;
+                if (score_8 > best_score) best_score = score_8;
+            }
         }
     }
 
@@ -580,6 +592,7 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
 
     float denom = dark_bg ? (float)(255 - local_bg) : (float)local_bg;
     if (denom < 64.0f) denom = 64.0f;
+    float peak_v = 0.0f;
     for (int y = 0; y < rh; ++y) {
         for (int x = 0; x < rw; ++x) {
             int sat = 0;
@@ -589,11 +602,23 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
             if (v < 0.0f) v = 0.0f;
             if (v > 1.0f) v = 1.0f;
             soft[y * rw + x] = v;
-            if (sat < 75) {
-                if (v > 0.56f) mask[y * rw + x] = 1;
-                else if (v > 0.16f) dim_mask[y * rw + x] = 1;
-                if (v > 0.11f) ring_mask[y * rw + x] = 1;
-            }
+            if (sat < 75 && v > peak_v) peak_v = v;
+        }
+    }
+    if (peak_v < 0.56f) return false;
+    // Active arrow strokes sit at ~0.95..1.00 while Waze's inactive grey junction/exit
+    // stubs fade up to ~0.70 near the fork join; 0.78 * peak_v cleanly separates them.
+    float main_thr = peak_v * 0.78f;
+    if (main_thr < 0.56f) main_thr = 0.56f;
+    for (int y = 0; y < rh; ++y) {
+        for (int x = 0; x < rw; ++x) {
+            int sat = 0;
+            pixelLumaSat(f, rx0 + x, ry0 + y, sat);
+            if (sat >= 75) continue;
+            float v = soft[y * rw + x];
+            if (v > main_thr) mask[y * rw + x] = 1;
+            else if (v > 0.16f) dim_mask[y * rw + x] = 1;
+            if (v > 0.11f) ring_mask[y * rw + x] = 1;
         }
     }
 
@@ -1184,8 +1209,12 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
     float angle = atan2f(tip_x - back_x, -(tip_y - back_y)) * 57.29578f;
     out_angle = angle;
 
-    // Count dimmed inactive branch pixels (outside main_cc dilated by 2px) for fork detection
+    // Count dimmed inactive branch pixels (outside main_cc dilated by 2px) and measure whether
+    // the dimmed stub continues straight above the entry stem (highway exit / slip lane) vs
+    // splitting off at an angle (symmetric Y-fork).
     int dim_px = 0;
+    double dim_x_sum = 0.0;
+    int dim_upper_px = 0;
     for (int y = 2; y < rh - 2; ++y) {
         for (int x = 2; x < rw - 2; ++x) {
             if (!dim_mask[y * rw + x]) continue;
@@ -1195,10 +1224,21 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
                     if (in_main[(y + dy) * rw + (x + dx)]) { near_main = true; break; }
                 }
             }
-            if (!near_main) ++dim_px;
+            if (!near_main) {
+                ++dim_px;
+                if (y <= (y0 + y1) / 2) {
+                    dim_x_sum += x;
+                    ++dim_upper_px;
+                }
+            }
         }
     }
-    bool has_dim_branch = (dim_px >= 60);
+    bool has_dim_branch = (dim_px >= 45);
+    bool dim_is_straight = false;
+    if (has_dim_branch && dim_upper_px >= 12) {
+        float dim_upper_cx = (float)(dim_x_sum / (double)dim_upper_px);
+        dim_is_straight = (fabsf(dim_upper_cx - entry_x) <= 6.5f);
+    }
 
     // Map angle to KOMBI Direction
     bool is_uturn = (fabsf(angle) >= 152.0f) ||
@@ -1208,9 +1248,11 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
     } else if (fabsf(angle) < 22.0f) {
         out_dir = kombi::DIR_STRAIGHT;
     } else if (angle >= 22.0f && angle < 64.0f) {
-        out_dir = has_dim_branch ? kombi::DIR_FORK_RIGHT : kombi::DIR_HALF_RIGHT;
+        out_dir = !has_dim_branch ? kombi::DIR_HALF_RIGHT
+                                  : (dim_is_straight ? kombi::DIR_HIGHWAY_OUT_R : kombi::DIR_FORK_RIGHT);
     } else if (angle <= -22.0f && angle > -64.0f) {
-        out_dir = has_dim_branch ? kombi::DIR_FORK_LEFT : kombi::DIR_HALF_LEFT;
+        out_dir = !has_dim_branch ? kombi::DIR_HALF_LEFT
+                                  : (dim_is_straight ? kombi::DIR_HIGHWAY_OUT_L : kombi::DIR_FORK_LEFT);
     } else if (angle >= 64.0f && angle < 120.0f) {
         out_dir = kombi::DIR_RIGHT;
     } else if (angle <= -64.0f && angle > -120.0f) {
@@ -1225,6 +1267,115 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
 
 inline int scaleX(int x1440, int w) { return (x1440 * w + 720) / 1440; }
 inline int scaleY(int y540, int h)  { return (y540 * h + 270) / 540; }
+inline int layout_guard_left(int cx, int card_left) { return card_left > cx ? card_left + 4 : cx + 2; }
+
+// Locate the dynamic horizontal split between the turn icon and the leading distance digit
+// across a wide top-band scan so Waze's +/-60 px horizontal slide transitions never clip digits or icons.
+inline bool findIconAndDistSpans(const FrameView& f, int cx, int cy, int cw, bool dark_bg, int bg,
+                                 int& irx, int& irw, int& drx, int& drw, int& content_left) {
+    // Detect actual left card edge along the icon/distance midline so a sliding L0 black card
+    // never scans bright map pixels to the left of the card (e.g. 002_L0 at card_x=179).
+    int card_left = cx;
+    int mid_y = cy + scaleY(56, f.height);
+    if (mid_y >= 0 && mid_y < f.height) {
+        for (int x = cx; x < cx + cw / 2 && x < f.width; ++x) {
+            int s0 = 0;
+            int L = pixelLumaSat(f, x, mid_y, s0);
+            bool inside = dark_bg ? (L <= bg + 45) : (L >= bg - 55);
+            if (inside) { card_left = x; break; }
+        }
+    }
+
+    int scan_x0 = card_left + scaleX(6, f.width);
+    int scan_x1 = cx + cw - scaleX(14, f.width);
+    int scan_y0 = cy + scaleY(18, f.height);
+    int scan_y1 = cy + scaleY(100, f.height);
+    if (scan_x0 < 0) scan_x0 = 0;
+    if (scan_y0 < 0) scan_y0 = 0;
+    if (scan_x1 > f.width) scan_x1 = f.width;
+    if (scan_y1 > f.height) scan_y1 = f.height;
+    int sw = scan_x1 - scan_x0;
+    if (sw < scaleX(140, f.width) || scan_y1 - scan_y0 < 16) return false;
+
+    float denom = dark_bg ? (float)(255 - bg > 64 ? 255 - bg : 64) : (float)(bg > 64 ? bg : 64);
+    std::vector<int> col_ink((size_t)sw, 0);
+    for (int y = scan_y0; y < scan_y1; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            int sat = 0;
+            int L = pixelLumaSat(f, scan_x0 + x, y, sat);
+            float v = dark_bg ? ((float)(L - bg) / denom) : ((float)(bg - L) / denom);
+            if (v > 0.36f && sat < 85) ++col_ink[x];
+        }
+    }
+
+    // Group active columns (>= 2 ink px) into horizontal runs, bridging <= 3 px internal gaps
+    // (such as a broken vertical gap inside a gradient roundabout ring) while preserving the ~25..40 px
+    // blank gutter between the turn icon and the first distance digit.
+    int max_bridge = scaleX(6, f.width);
+    if (max_bridge < 3) max_bridge = 3;
+    std::vector<std::pair<int, int> > runs;
+    for (int x = 0; x < sw; ++x) {
+        if (col_ink[x] < 2) continue;
+        if (runs.empty() || x > runs.back().second + max_bridge) {
+            runs.push_back(std::make_pair(x, x));
+        } else {
+            runs.back().second = x;
+        }
+    }
+
+    // Find the icon run: first substantial run (>= 12 px wide, not touching right card border)
+    // located in the left half of the card, followed by a clear >= 12 px gutter before the distance digits.
+    int min_icon_w = scaleX(14, f.width);
+    if (min_icon_w < 8) min_icon_w = 8;
+    int max_icon_w = scaleX(102, f.width);
+    int min_gutter = scaleX(12, f.width);
+    if (min_gutter < 6) min_gutter = 6;
+
+    for (size_t i = 0; i < runs.size(); ++i) {
+        int r0 = runs[i].first;
+        int r1 = runs[i].second;
+        int rw = r1 - r0 + 1;
+        if (r0 > scaleX(180, f.width)) break;
+        // Skip thin vertical card border artefacts at the very left edge
+        if (rw < min_icon_w || rw > max_icon_w) continue;
+        if (i + 1 >= runs.size()) break;
+        int next_r0 = runs[i + 1].first;
+        int gutter = next_r0 - r1 - 1;
+        if (gutter < min_gutter) continue;
+
+        int pad_i = scaleX(10, f.width);
+        int gx0 = scan_x0 + r0 - pad_i;
+        int gx1 = scan_x0 + r1 + (gutter / 2);
+        if (gx0 < cx + 2) gx0 = cx + 2;
+        if (gx1 - gx0 < scaleX(44, f.width)) {
+            int extra = (scaleX(44, f.width) - (gx1 - gx0)) / 2;
+            gx0 -= extra;
+            if (gx0 < cx + 2) gx0 = cx + 2;
+        }
+
+        int dx0 = scan_x0 + next_r0 - (gutter / 2);
+        int dx1 = scan_x1;
+        if (dx1 - dx0 < scaleX(80, f.width)) continue;
+
+        irx = gx0;
+        irw = gx1 - gx0;
+        drx = dx0;
+        drw = dx1 - dx0;
+        content_left = scan_x0 + r0 - scaleX(16, f.width);
+        int min_str_left = card_left + scaleX(4, f.width);
+        if (layout_guard_left(cx, card_left) > min_str_left) min_str_left = layout_guard_left(cx, card_left);
+        if (content_left < min_str_left) content_left = min_str_left;
+        return true;
+    }
+
+    // Fallback to nominal card offsets (e.g. narrow synthetic unit-test cards)
+    irx = cx + scaleX(20, f.width);
+    irw = scaleX(84, f.width);
+    drx = cx + scaleX(106, f.width);
+    drw = scaleX(364, f.width);
+    content_left = cx + scaleX(20, f.width);
+    return true;
+}
 
 // Try reading a Waze card at candidate anchor (cx, cy).
 inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, int ch,
@@ -1270,11 +1421,15 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
         else                return false;
     }
 
+    // Dynamically locate icon & distance X spans (handles horizontal slide-in/out animations cleanly)
+    int irx = 0, irw = 0, drx = 0, drw = 0, content_left = 0;
+    if (!findIconAndDistSpans(f, cx, cy, cw, dark_bg, bg, irx, irw, drx, drw, content_left)) {
+        return false;
+    }
+
     // 1. Parse distance first — strict gate that rejects non-navigation cards immediately!
-    int drx = cx + scaleX(106, f.width);
-    int dry = cy + scaleY(28,  f.height);
-    int drw = scaleX(364, f.width);
-    int drh = scaleY(68,  f.height);
+    int dry = cy + scaleY(28, f.height);
+    int drh = scaleY(68, f.height);
     float dist_sc = 0.0f;
     std::string raw_dist = ocrLine(f, drx, dry, drw, drh, dark_bg, bg,
                                    kDistTemplates, kDistCount, false, dist_sc);
@@ -1286,9 +1441,7 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
     }
 
     // 2. Classify turn icon
-    int irx = cx + scaleX(20, f.width);
     int iry = cy + scaleY(18, f.height);
-    int irw = scaleX(84, f.width);
     int irh = scaleY(88, f.height);
     int dir = kombi::DIR_STRAIGHT;
     int rb_exit = 0;
@@ -1298,15 +1451,44 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
         return false;
     }
 
-    // 3. OCR street line (optional — unnamed roads or pure distance maneuvers are still valid)
-    int srx = cx + scaleX(22,  f.width);
+    // 3. OCR street line 1 (and optional wrapped line 2 on taller full-screen banners)
+    int srx = content_left;
     int sry = cy + scaleY(104, f.height);
-    int srw = scaleX(448, f.width);
-    int srh = scaleY(44,  f.height);
+    int srw = (cx + cw - scaleX(16, f.width)) - srx;
+    int srh = scaleY(44, f.height);
     float str_sc = 0.0f;
-    std::string road = ocrLine(f, srx, sry, srw, srh, dark_bg, bg,
-                               kStreetTemplates, kStreetCount, true, str_sc);
-    if (str_sc < 0.45f) road.clear();
+    std::string road;
+    if (srw > scaleX(60, f.width)) {
+        road = ocrLine(f, srx, sry, srw, srh, dark_bg, bg,
+                       kStreetTemplates, kStreetCount, true, str_sc);
+        if (str_sc < 0.58f) {
+            road.clear();
+        } else if (layout == 0) {
+            // Check if the black card extends downward to hold a second wrapped street line
+            int y_line2 = cy + scaleY(144, f.height);
+            int h_line2 = scaleY(42, f.height);
+            if (y_line2 + h_line2 <= f.height) {
+                int dark2 = 0, tot2 = 0;
+                for (int yy = y_line2 + 4; yy < y_line2 + h_line2 - 4; yy += 6) {
+                    for (int xx = srx + 10; xx < srx + srw - 10; xx += 12) {
+                        int s2 = 0;
+                        if (pixelLumaSat(f, xx, yy, s2) < 42) ++dark2;
+                        ++tot2;
+                    }
+                }
+                if (tot2 > 0 && (float)dark2 >= 0.65f * (float)tot2) {
+                    float sc2 = 0.0f;
+                    std::string road2 = ocrLine(f, srx, y_line2, srw, h_line2, dark_bg, bg,
+                                                kStreetTemplates, kStreetCount, true, sc2);
+                    if (!road2.empty() && sc2 >= 0.62f) {
+                        road += ' ';
+                        road += road2;
+                        str_sc = 0.5f * (str_sc + sc2);
+                    }
+                }
+            }
+        }
+    }
 
     out.valid = true;
     out.layout = layout;
@@ -1339,13 +1521,13 @@ inline ParsedBanner parseFrame(const FrameView& f) {
     }
 
     // Layout 1: CarPlay Dashboard split-screen (top-right frosted widget).
-    // iOS shifts the maneuver vertically depending on whether 1 or 2 widgets are stacked
-    // (cy=19 compact, cy=55 taller centered card, cy=37 mid, cy=5 when 2-line/lane strip pushes up).
+    // Card left edge sits around x=878 on 1440x540; starting at 880 avoids clipping the first
+    // letter when Waze slides the content left during maneuver transitions (e.g. x=888).
     static const int kDashYs[4] = { 19, 55, 37, 5 };
     for (int i = 0; i < 4; ++i) {
         if (detail::tryReadCard(f, 1,
-                                detail::scaleX(889, f.width), detail::scaleY(kDashYs[i], f.height),
-                                detail::scaleX(535, f.width), detail::scaleY(144, f.height),
+                                detail::scaleX(880, f.width), detail::scaleY(kDashYs[i], f.height),
+                                detail::scaleX(542, f.width), detail::scaleY(144, f.height),
                                 false, res)) {
             return res;
         }
@@ -1401,7 +1583,7 @@ public:
             cur_.layout = obs.layout;
             cur_.icon_angle = obs.icon_angle;
             // StreetHold: update street if confident and non-empty
-            if (!obs.road.empty() && obs.street_score >= 0.55f) {
+            if (!obs.road.empty() && obs.street_score >= 0.62f) {
                 cur_.road = obs.road;
                 cur_.street_score = obs.street_score;
             }
@@ -1419,8 +1601,15 @@ public:
         }
 
         if (cand_count_ >= debounce_n_) {
+            std::string prev_road = cur_.road;
+            float prev_sscore = cur_.street_score;
+            bool was_active = active_;
             active_ = true;
             cur_ = obs;
+            if (cur_.road.empty() && was_active && !prev_road.empty()) {
+                cur_.road = prev_road;
+                cur_.street_score = prev_sscore;
+            }
         }
         return cur_;
     }

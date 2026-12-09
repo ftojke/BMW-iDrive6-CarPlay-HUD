@@ -13,10 +13,11 @@
 
 ## Step 1: Prepare the USB Drive
 
-Copy these 4 files from this repository to the **root** of your FAT32/exFAT USB flash drive:
+Copy these files from this repository to the **root** of your FAT32/exFAT USB flash drive:
 
 - `build/libnbt_carplay_hud_real.so`
 - `build/cphud-waze` *(optional - required for Waze HUD/cluster support)*
+- `build/cphud-hg` *(optional - G30 High-Guidance perspective arrow & countdown progress bar within 220 m)*
 - `hook/mm-ipod-wrapper.sh`
 - `hook/iap2_ident.cfgfrag`
 
@@ -46,12 +47,14 @@ mount -uw /fs/sda0
 mkdir -p /fs/sda0/opt/aa-cp
 cp "$USB/libnbt_carplay_hud_real.so" /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so
 cp "$USB/cphud-waze"                 /fs/sda0/opt/aa-cp/cphud-waze
+cp "$USB/cphud-hg"                   /fs/sda0/opt/aa-cp/cphud-hg
 cp "$USB/mm-ipod-wrapper.sh"         /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
-chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so /fs/sda0/opt/aa-cp/cphud-waze /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
+chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so /fs/sda0/opt/aa-cp/cphud-waze /fs/sda0/opt/aa-cp/cphud-hg /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
 
-# Self-tests (must print "QNX" + "rc=0" and "cphud-waze ok" + "rc=0"):
+# Self-tests (must print "QNX" + "rc=0", "cphud-waze ok" + "rc=0", and "cphud-hg ok" + "rc=0"):
 LD_PRELOAD=/opt/aa-cp/libnbt_carplay_hud.so NBT_CARPLAY_SELFTEST=1 /bin/uname && echo "rc=$?"
 /opt/aa-cp/cphud-waze --selftest && echo "rc=$?"
+/opt/aa-cp/cphud-hg --selftest && echo "rc=$?"
 
 # Back up stock mm-ipod and install wrapper:
 test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real || mv /fs/sda0/opt/conn/bin/carplay/mm-ipod /fs/sda0/opt/conn/bin/carplay/mm-ipod.real
@@ -77,7 +80,11 @@ mount -ur /fs/sda0
 To revert everything back to 100% factory stock over SSH:
 
 ```sh
+slay -s TERM -Q cphud-hg 2>/dev/null || true
+sleep 1
 slay -Q cphud-waze 2>/dev/null || true
+slay -Q cphud-hg 2>/dev/null || true
+rm -f /dev/shmem/cphud_hg.* /dev/shmem/cphud_waze.*
 mount -uw /fs/sda0
 test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real && mv -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real /fs/sda0/opt/conn/bin/carplay/mm-ipod
 rm -rf /fs/sda0/opt/aa-cp /var/opt/aa-cp

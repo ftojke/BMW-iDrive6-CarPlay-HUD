@@ -20,11 +20,13 @@ extern "C" {
  * already in KOMBI vocabulary (see src/kombi_defs.hpp). */
 typedef struct {
     int      valid;          /* 0 = nothing to show (guidance off / app not supported) */
+    int      maneuver_index; /* >= 0 displayed maneuver index, else -1 */
     int      direction;      /* KOMBI ManeuverDescription enum */
     int      roundabout_exit;/* 1..19, else 0 */
-    int      has_exit_angle; /* 1 if 0x5202/0x000B was present */
-    int      exit_angle;     /* signed degrees from 0x5202/0x000B */
+    int      has_exit_angle; /* 1 if 0x5202/0x000B (or fallback) was present */
+    int      exit_angle;     /* signed degrees (-180..+180) */
     int      arrival;        /* 1 = destination flag */
+    int      road_is_fallback;/* 1 = road came from 0x5201 current_road (0x5202 after_road empty) */
     int      unit;           /* KOMBI distance unit byte */
     int      has_distance;
     long     distance_m;     /* metres to the next maneuver */
@@ -46,8 +48,17 @@ int cp_bridge_on_message(uint16_t msgid, const uint8_t* params, size_t len);
 /* True if route guidance should be shown right now (app opted in via 0x14 AND the route is guiding). */
 int cp_bridge_guidance_on(void);
 
+/* True when a supported app is in RS_LOADING / RS_LOCATING (keeps active guidance session alive). */
+int cp_bridge_guidance_holding(void);
+
+/* Latest iAP2 RouteGuidanceState (0x5201 / 0x0001): 0=no-route, 1=set, 2=arrived, 3=loading, 4=locating, 5=rerouting, 6=proceed. */
+int cp_bridge_route_state(void);
+
 /* Fills *out with the current maneuver (out->valid = 0 when there is nothing to show). Thread: worker. */
 void cp_bridge_current(cp_maneuver_t* out);
+
+/* Fills *out with a safe straight-ahead fallback if 0x5202 has not arrived after the hold timeout. */
+void cp_bridge_fallback_current(cp_maneuver_t* out);
 
 /* One-line diagnostic (nav app name + whether it sends metadata + route state), for the hook log. */
 const char* cp_bridge_describe(void);

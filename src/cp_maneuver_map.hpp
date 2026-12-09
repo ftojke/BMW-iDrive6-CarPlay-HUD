@@ -117,27 +117,45 @@ inline bool rampGoesLeft(const ManeuverIn& m) {
     if (hasValidExitAngle(m)) return m.exit_angle < 0;
     return m.driving_side == 1;   // LHT ramps to the left; RHT/unknown to the right
 }
+// Normalizes a signed degree angle into [-180, 180].
+inline int normAngle180(int angle_deg) {
+    int a = angle_deg;
+    while (a > 180)  a -= 360;
+    while (a < -180) a += 360;
+    return a;
+}
+// Resolves a generic/unknown maneuver by exit angle alone (straight, half, 90-deg turn, tight, U-turn).
+inline int turnByAngle(int angle_deg, int driving_side) {
+    int a = normAngle180(angle_deg);
+    int mag = a < 0 ? -a : a;
+    bool left = a < 0;
+    if (mag <= 20)  return kombi::DIR_STRAIGHT;
+    if (mag <= 65)  return left ? kombi::DIR_HALF_LEFT  : kombi::DIR_HALF_RIGHT;
+    if (mag <= 125) return left ? kombi::DIR_LEFT       : kombi::DIR_RIGHT;
+    if (mag <= 165) return left ? kombi::DIR_TIGHT_LEFT : kombi::DIR_TIGHT_RIGHT;
+    return uturnDir(driving_side);
+}
 
 } // namespace detail
 
 inline int cpLaneArrowFromAngle(int angle_deg);
 
-// Maps one iAP2 maneuver to a KOMBI Direction. Unknown/out-of-range -> STRAIGHT_ON (a safe glyph).
+// Maps one iAP2 maneuver to a KOMBI Direction. Unknown/out-of-range -> byAngle if angle valid, else STRAIGHT_ON.
 inline int cpManeuverToKombi(const ManeuverIn& m) {
     switch (m.type) {
         case IM_NO_TURN:
         case IM_STRAIGHT:
         case IM_FOLLOW_ROAD:
-        case IM_ENTER_FERRY:
-        case IM_CHANGE_FERRY:
-        case IM_NOT_SET:
-            return kombi::DIR_STRAIGHT;
-
         case IM_START_ROUTE:
         case IM_EXIT_FERRY:
         case IM_CHANGE_HIGHWAY:
-            if (m.has_exit_angle && m.exit_angle != 1000 && m.exit_angle != -1000)
-                return cpLaneArrowFromAngle(m.exit_angle);
+            if (detail::hasValidExitAngle(m))
+                return detail::turnByAngle(m.exit_angle, m.driving_side);
+            return kombi::DIR_STRAIGHT;
+
+        case IM_ENTER_FERRY:
+        case IM_CHANGE_FERRY:
+        case IM_NOT_SET:
             return kombi::DIR_STRAIGHT;
 
         case IM_LEFT_TURN:
@@ -192,9 +210,11 @@ inline int cpManeuverToKombi(const ManeuverIn& m) {
             return kombi::DIR_DESTINATION;
 
         default:
-            // 28..46 = roundabout exit 1..19
+            // 28..46 = roundabout exit 1..19; >53 = newer iOS maneuver types resolved by exit angle
             if (m.type >= IM_ROUNDABOUT_EXIT_1 && m.type <= IM_ROUNDABOUT_EXIT_19)
                 return detail::roundaboutExitDir(m, m.type - IM_ROUNDABOUT_EXIT_1 + 1);
+            if (m.type > IM_CHANGE_HIGHWAY_RIGHT && detail::hasValidExitAngle(m))
+                return detail::turnByAngle(m.exit_angle, m.driving_side);
             return kombi::DIR_STRAIGHT;
     }
 }
@@ -213,17 +233,16 @@ inline bool cpIsArrival(int iap2_type) {
 }
 
 // ---- lane arrow bucketing ---------------------------------------------------------------------------
-// CarPlay lane directions arrive in 0x5204 as angles; the exact wire layout is confirmed on-car (P0/P4).
-// This buckets a lane's turn angle (signed degrees, negative = left) into a KOMBI lane arrow, matching
-// the maneuver glyph vocabulary.
+// Buckets a CarPlay 0x5204 lane turn angle (signed degrees, negative = left, positive = right) into a
+// KOMBI lane arrow, matching the maneuver glyph vocabulary (including +/-45 deg slight turns).
 inline int cpLaneArrowFromAngle(int angle_deg) {
-    int a = angle_deg;
+    int a = detail::normAngle180(angle_deg);
     int mag = a < 0 ? -a : a;
-    if (mag <= 10) return kombi::DIR_STRAIGHT;
+    if (mag <= 15) return kombi::DIR_STRAIGHT;
     bool left = a < 0;
-    if (mag <= 35) return left ? kombi::DIR_HALF_LEFT : kombi::DIR_HALF_RIGHT;
-    if (mag <= 110) return left ? kombi::DIR_LEFT : kombi::DIR_RIGHT;
-    if (mag <= 160) return left ? kombi::DIR_TIGHT_LEFT : kombi::DIR_TIGHT_RIGHT;
+    if (mag <= 60)  return left ? kombi::DIR_HALF_LEFT  : kombi::DIR_HALF_RIGHT;
+    if (mag <= 120) return left ? kombi::DIR_LEFT       : kombi::DIR_RIGHT;
+    if (mag <= 165) return left ? kombi::DIR_TIGHT_LEFT : kombi::DIR_TIGHT_RIGHT;
     return left ? kombi::DIR_UTURN_LEFT : kombi::DIR_UTURN_RIGHT;
 }
 

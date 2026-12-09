@@ -26,33 +26,56 @@ namespace cp {
 // One cached maneuver from 0x5202.
 struct CachedManeuver {
     bool present;
+    bool passed;         // true once the route moved past this index; cleared by a fresh 0x5202
     int type;            // iAP2 maneuver type
     int driving_side;    // 0 RHT, 1 LHT, -1 unknown
+    int junction_type;   // 0 intersection, 1 roundabout, -1 unknown
     bool has_exit_angle;
     int exit_angle;
     bool has_dist_between;
     int64_t dist_between_m;
+    std::vector<int> junction_angles;
     std::string after_road;
-    CachedManeuver() : present(false), type(255), driving_side(-1),
+    std::string description;
+    CachedManeuver() : present(false), passed(false), type(255), driving_side(-1), junction_type(-1),
                        has_exit_angle(false), exit_angle(0),
                        has_dist_between(false), dist_between_m(0) {}
+};
+
+// One lane inside a 0x5204 LaneGuidanceInformation set.
+struct CachedLane {
+    uint16_t pos;
+    uint8_t  status;         // 0 not good, 1 good, 2 preferred
+    bool     has_highlight;
+    int      highlight_angle;// signed degrees, +/-1000 = none
+    std::vector<int> angles; // signed degrees, up to 4
+    CachedLane() : pos(0), status(0), has_highlight(false), highlight_angle(1000) {}
+};
+
+// One cached lane set keyed by LaneGuidanceIndex (0x5204 / 0x0001).
+struct CachedLaneSet {
+    bool present;
+    std::vector<CachedLane> lanes;
+    CachedLaneSet() : present(false) {}
 };
 
 // The KOMBI-ready view of the current maneuver (fed to the reused kombi_nav Core / kombi_graph).
 struct CpView {
     bool valid;
+    int maneuver_index;   // index of the displayed maneuver (>=0), else -1
     int kombi_dir;        // KOMBI Direction enum
     int roundabout_exit;  // 1..19, else 0
     bool has_exit_angle;
-    int exit_angle;       // signed degrees from 0x5202/0x000B (diagnostics)
+    int exit_angle;       // signed degrees from 0x5202/0x000B or junction/description fallback
     bool arrival;
+    bool road_is_fallback;// true when road came from 0x5201 current_road (0x5202 after_road empty)
     std::string road;         // road to turn into (after-maneuver road), else current road
     std::string dist_text;    // formatted for the KOMBI locale
     int kombi_unit;           // KOMBI Unit byte
     int64_t dist_m;           // metres to the next maneuver (approach logic lives in the Core)
     bool has_dist;
-    CpView() : valid(false), kombi_dir(kombi::DIR_STRAIGHT), roundabout_exit(0),
-               has_exit_angle(false), exit_angle(0), arrival(false),
+    CpView() : valid(false), maneuver_index(-1), kombi_dir(kombi::DIR_STRAIGHT), roundabout_exit(0),
+               has_exit_angle(false), exit_angle(0), arrival(false), road_is_fallback(false),
                kombi_unit(kombi::U_M), dist_m(0), has_dist(false) {}
 };
 
@@ -76,7 +99,18 @@ struct RgiDiag {
 
 class RgiState {
 public:
-    RgiState() : cur_index_(-1), last_index_(-1), dist_m_(0), has_dist_(false) {}
+    static const int64_t kDefaultLanesWithinM = 800;
+    static const int64_t kLanesSlackM         = 200;
+    static const int64_t kLaneHoldBackM       = 150;
+
+    RgiState()
+        : cur_index_(-1), last_index_(-1), dist_m_(0), has_dist_(false),
+          lane_index_(0), has_lane_index_(false), has_lane_showing_(false),
+          lanes_within_m_(kDefaultLanesWithinM), lanes_near_(false), lanes_near_idx_(-1) {}
+
+    void setLanesWithinMeters(int64_t m) {
+        lanes_within_m_ = (m >= 0) ? m : kDefaultLanesWithinM;
+    }
 
     // Feeds one parsed control-session message. Returns true if it was a Route Guidance message.
     bool onMessage(uint16_t msgid, const uint8_t* params, size_t len) {
@@ -104,11 +138,22 @@ public:
                s == iap2::RS_ARRIVED;   // ARRIVED draws the destination flag once, then the app clears
     }
 
-    // The current maneuver as a KOMBI-ready view. False when there is nothing to show.
+    // True when a supported app is in RS_LOADING / RS_LOCATING (mid-route recalculation / acquisition):
+    // keeps the active guidance session alive and refreshes the reroute grace window.
+    bool guidanceHolding() const {
+        if (!diag_.source_supports_known || !diag_.source_supports) return false;
+        int s = diag_.route_state;
+        return s == iap2::RS_LOADING || s == iap2::RS_LOCATING;
+    }
+
+    // The current maneuver as a KOMBI-ready view. False when there is nothing to show (or 0x5202 for
+    // the current maneuver index has not arrived yet).
     bool currentView(CpView& out) const {
         out = CpView();
         if (!guidanceOn()) return false;
-        const CachedManeuver* man = currentManeuver();
+        int shown_idx = -1;
+        bool skipped_start = false;
+        const CachedManeuver* man = resolveCurrentManeuver(shown_idx, skipped_start);
         if (!man || !man->present) return false;
 
         ManeuverIn mi;
@@ -118,20 +163,42 @@ public:
         mi.exit_angle = man->exit_angle;
 
         out.valid = true;
+        out.maneuver_index = shown_idx;
         out.kombi_dir = cpManeuverToKombi(mi);
         out.roundabout_exit = cpRoundaboutExit(man->type);
         out.has_exit_angle = man->has_exit_angle;
         out.exit_angle = man->exit_angle;
         out.arrival = cpIsArrival(man->type);
-        out.road = !man->after_road.empty() ? man->after_road : current_road_;
-        if (has_dist_) {
-            out.dist_m = dist_m_;
-            out.has_dist = true;
-        } else if (man->has_dist_between) {
-            out.dist_m = man->dist_between_m;
-            out.has_dist = true;
+        if (!man->after_road.empty()) {
+            out.road = man->after_road;
+            out.road_is_fallback = false;
+        } else {
+            out.road = current_road_;
+            out.road_is_fallback = !current_road_.empty();
         }
+        resolveEffectiveDistance(man, skipped_start, out.has_dist, out.dist_m);
         if (out.has_dist) {
+            std::string text; int unit;
+            kombi::metricDisplay(out.dist_m, text, unit);
+            out.dist_text = text;
+            out.kombi_unit = unit;
+        }
+        return true;
+    }
+
+    // Fallback straight-ahead view used only if 0x5201 has named a maneuver index whose 0x5202 details
+    // still have not arrived after the worker's hold timeout (3s initial / 8s with an arrow shown).
+    bool fallbackCurrentView(CpView& out) const {
+        out = CpView();
+        if (!guidanceOn()) return false;
+        out.valid = true;
+        out.maneuver_index = cur_index_;
+        out.kombi_dir = kombi::DIR_STRAIGHT;
+        out.road = current_road_;
+        out.road_is_fallback = !current_road_.empty();
+        if (has_dist_) {
+            out.has_dist = true;
+            out.dist_m = dist_m_;
             std::string text; int unit;
             kombi::metricDisplay(out.dist_m, text, unit);
             out.dist_text = text;
@@ -142,13 +209,82 @@ public:
 
     const RgiDiag& diag() const { return diag_; }
 
-    // The current maneuver's KOMBI lane row. The 0x5204 lane wire layout is confirmed on-car (phase P4); until
-    // then this returns false (no lane row) so the arrow still shows without a possibly-wrong lane row. The
-    // bucketing from a lane turn-angle is cp::cpLaneArrowFromAngle (unit-tested) and wires in once the capture
-    // from the car confirms the TLV layout.
+    // Decoded 0x5204 KOMBI lane row for the currently displayed maneuver, with:
+    //   1. Smart lane hold: retains a maneuver's lanes if the app sends them once and clears
+    //      LaneGuidanceShowing before the turn is reached (released on maneuver change, arrival, or
+    //      driving > kLaneHoldBackM past the minimum distance seen).
+    //   2. Distance gate: shows lanes within lanes_within_m_ (default 800 m, +200 m slack once shown;
+    //      0 = any distance) so intermediate highway/boulevard lane updates far from the turn do not flap.
     bool kombiLanes(kombi::Lanes& out) const {
         out.clear();
-        return false;
+        if (!guidanceOn() || diag_.route_state == iap2::RS_ARRIVED) {
+            lane_hold_.active = false;
+            lanes_near_ = false;
+            return false;
+        }
+
+        int shown_idx = -1;
+        bool skipped_start = false;
+        const CachedManeuver* man = resolveCurrentManeuver(shown_idx, skipped_start);
+        bool has_eff_dist = false;
+        int64_t eff_dist_m = 0;
+        if (man) resolveEffectiveDistance(man, skipped_start, has_eff_dist, eff_dist_m);
+
+        kombi::Lanes live;
+        if (has_lane_index_ && (!has_lane_showing_ || diag_.lane_showing)) {
+            std::map<int, CachedLaneSet>::const_iterator it = lane_sets_.find(lane_index_);
+            if (it != lane_sets_.end() && it->second.present) {
+                convertLaneSet(it->second, live);
+            }
+        }
+
+        kombi::Lanes chosen;
+        if (!man || !man->present) {
+            lane_hold_.active = false;
+            chosen = live;
+        } else if (!live.empty()) {
+            lane_hold_.active         = true;
+            lane_hold_.man_index      = shown_idx;
+            lane_hold_.man_type       = man->type;
+            lane_hold_.man_step_m     = man->has_dist_between ? man->dist_between_m : -1;
+            lane_hold_.man_road       = man->after_road;
+            lane_hold_.has_least_dist = has_eff_dist;
+            lane_hold_.least_dist_m   = eff_dist_m;
+            lane_hold_.lanes          = live;
+            chosen = live;
+        } else if (lane_hold_.active) {
+            int64_t step_m = man->has_dist_between ? man->dist_between_m : -1;
+            bool same_man = (shown_idx == lane_hold_.man_index &&
+                             man->type == lane_hold_.man_type &&
+                             step_m == lane_hold_.man_step_m &&
+                             man->after_road == lane_hold_.man_road);
+            bool drove_away = (has_eff_dist && lane_hold_.has_least_dist &&
+                               eff_dist_m > lane_hold_.least_dist_m + kLaneHoldBackM);
+            if (!same_man || drove_away) {
+                lane_hold_.active = false;
+            } else {
+                if (has_eff_dist && (!lane_hold_.has_least_dist || eff_dist_m < lane_hold_.least_dist_m)) {
+                    lane_hold_.has_least_dist = true;
+                    lane_hold_.least_dist_m   = eff_dist_m;
+                }
+                chosen = lane_hold_.lanes;
+            }
+        }
+
+        if (chosen.empty()) return false;
+
+        if (shown_idx != lanes_near_idx_) {
+            lanes_near_     = false;
+            lanes_near_idx_ = shown_idx;
+        }
+        if (lanes_within_m_ > 0 && has_eff_dist && eff_dist_m > 0) {
+            int64_t limit = lanes_within_m_ + (lanes_near_ ? kLanesSlackM : 0);
+            lanes_near_ = (eff_dist_m <= limit);
+            if (!lanes_near_) return false;
+        }
+
+        out.swap(chosen);
+        return true;
     }
 
     // One-line diagnostic string for the in-car readout / log.
@@ -166,14 +302,23 @@ public:
 
     void reset() {
         maneuvers_.clear();
+        lane_sets_.clear();
         maneuver_list_.clear();
         cur_index_ = -1;
         last_index_ = -1;
         current_road_.clear();
         has_dist_ = false;
         dist_m_ = 0;
+        lane_index_ = 0;
+        has_lane_index_ = false;
+        has_lane_showing_ = false;
+        lane_hold_.active = false;
+        lane_hold_.lanes.clear();
+        lanes_near_ = false;
+        lanes_near_idx_ = -1;
         // keep diag source fields; just mark route inactive
         diag_.route_state = iap2::RS_NO_ROUTE;
+        diag_.lane_showing = false;
     }
 
     static const char* routeStateName(int s) {
@@ -190,6 +335,132 @@ public:
     }
 
 private:
+    struct LaneHoldState {
+        bool         active;
+        int          man_index;
+        int          man_type;
+        int64_t      man_step_m;
+        std::string  man_road;
+        bool         has_least_dist;
+        int64_t      least_dist_m;
+        kombi::Lanes lanes;
+        LaneHoldState()
+            : active(false), man_index(-1), man_type(255), man_step_m(-1),
+              has_least_dist(false), least_dist_m(0) {}
+    };
+
+    static void convertLaneSet(const CachedLaneSet& src, kombi::Lanes& out) {
+        out.clear();
+        if (src.lanes.empty() || src.lanes.size() > kombi::LANE_MAX) return;
+        for (size_t i = 0; i < src.lanes.size(); ++i) {
+            const CachedLane& L = src.lanes[i];
+            int angle = 1000;
+            if (L.has_highlight && L.highlight_angle >= -360 && L.highlight_angle <= 360) {
+                angle = L.highlight_angle;
+            } else if (!L.angles.empty() && L.angles[0] >= -360 && L.angles[0] <= 360) {
+                angle = L.angles[0];
+            }
+            if (angle == 1000) {
+                out.clear();
+                return;
+            }
+            uint8_t kind  = (L.status != 0) ? kombi::LANE_TAKE : kombi::LANE_OTHER;
+            uint8_t arrow = (uint8_t)cpLaneArrowFromAngle(angle);
+            out.push_back(kombi::Lane(kind, arrow));
+        }
+    }
+
+    static bool isRoundaboutType(int t) {
+        return t == IM_ENTER_ROUNDABOUT || t == IM_EXIT_ROUNDABOUT ||
+               (t >= IM_ROUNDABOUT_EXIT_1 && t <= IM_ROUNDABOUT_EXIT_19);
+    }
+
+    // Parses 1..12 immediately preceding pos `e` (optional single space allowed).
+    static int clockNumberBefore(const std::string& s, size_t e) {
+        if (e > 0 && s[e - 1] == ' ') --e;
+        int v = 0, mul = 1, nd = 0;
+        while (e > 0 && nd < 2 && s[e - 1] >= '0' && s[e - 1] <= '9') {
+            v += (int)(s[e - 1] - '0') * mul;
+            mul *= 10;
+            --e;
+            ++nd;
+        }
+        if (nd == 0 || (e > 0 && s[e - 1] >= '0' && s[e - 1] <= '9')) return 0;
+        return (v >= 1 && v <= 12) ? v : 0;
+    }
+
+    // Extracts "<1..12> o'clock" (or UTF-8 curly apostrophe o’clock) as signed degrees.
+    static bool clockAngleFromDesc(const std::string& s, int& out_deg) {
+        size_t n = s.size();
+        for (size_t i = 0; i < n; ++i) {
+            int clk = 0;
+            if (i + 7 <= n && s.compare(i, 7, "o'clock") == 0) {
+                clk = clockNumberBefore(s, i);
+            } else if (i + 9 <= n && s[i] == 'o' &&
+                       (uint8_t)s[i + 1] == 0xE2 && (uint8_t)s[i + 2] == 0x80 && (uint8_t)s[i + 3] == 0x99 &&
+                       s.compare(i + 4, 5, "clock") == 0) {
+                clk = clockNumberBefore(s, i);
+            }
+            if (clk > 0) {
+                int a = clk * 30;
+                out_deg = (a == 360) ? 0 : (a > 180 ? a - 360 : a);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Computes exact exit angle for roundabout exit `nth` (1..19) from 0x5202 field 10 junction road angles.
+    static bool nthRoundaboutExitAngle(const CachedManeuver& m, int nth, int& out_deg) {
+        if (nth <= 0) return false;
+        std::vector<int> r;
+        for (size_t i = 0; i < m.junction_angles.size() && r.size() < 16; ++i) {
+            int a = m.junction_angles[i];
+            if (a > -160 && a < 160) r.push_back(a); // exclude entry road behind (+/-180)
+        }
+        if ((size_t)nth > r.size()) return false;
+        // Sort in traversal order around roundabout: RHT (CCW) meets highest positive angle first; LHT (CW) lowest first.
+        for (size_t i = 1; i < r.size(); ++i) {
+            for (size_t j = i; j > 0; --j) {
+                bool swap_needed = (m.driving_side == 1) ? (r[j] < r[j - 1]) : (r[j] > r[j - 1]);
+                if (!swap_needed) break;
+                int tmp = r[j]; r[j] = r[j - 1]; r[j - 1] = tmp;
+            }
+        }
+        out_deg = r[(size_t)(nth - 1)];
+        return true;
+    }
+
+    static void applyExitAngleFallback(CachedManeuver& m) {
+        if (m.has_exit_angle && m.exit_angle >= -360 && m.exit_angle <= 360) return;
+        bool rb = isRoundaboutType(m.type) || m.junction_type == 1;
+        if (!rb && m.type != IM_NO_TURN && m.type != IM_STRAIGHT && m.type != IM_FOLLOW_ROAD) return;
+        int a = 0;
+        if (!m.description.empty() && clockAngleFromDesc(m.description, a)) {
+            m.has_exit_angle = true;
+            m.exit_angle = a;
+        } else if (m.type >= IM_ROUNDABOUT_EXIT_1 && m.type <= IM_ROUNDABOUT_EXIT_19 &&
+                   nthRoundaboutExitAngle(m, m.type - IM_ROUNDABOUT_EXIT_1 + 1, a)) {
+            m.has_exit_angle = true;
+            m.exit_angle = a;
+        }
+    }
+
+    void markPassedManeuvers(int new_cur_idx) {
+        if (new_cur_idx <= 0) return;
+        for (std::map<int, CachedManeuver>::iterator it = maneuvers_.begin(); it != maneuvers_.end(); ++it) {
+            if (it->first < new_cur_idx) {
+                it->second.passed = true;
+            }
+        }
+        // Keep map bounded on very long routes by pruning old passed entries well behind cur_index_.
+        while (maneuvers_.size() > 128) {
+            std::map<int, CachedManeuver>::iterator first = maneuvers_.begin();
+            if (first->first >= new_cur_idx) break;
+            maneuvers_.erase(first);
+        }
+    }
+
     void onUpdate(const uint8_t* p, size_t n) {
         diag_.n_update++;
         uint32_t u;
@@ -203,11 +474,18 @@ private:
             diag_.source_supports = (u != 0);
         }
         if (iap2::tlvU(p, n, iap2::RGU_MANEUVER_COUNT, u)) diag_.maneuver_count = (int)u;
+        if (iap2::tlvU(p, n, iap2::RGU_LANE_CUR_INDEX, u)) {
+            lane_index_ = (int)u;
+            has_lane_index_ = true;
+        }
         if (iap2::tlvU(p, n, iap2::RGU_LANE_TOTAL, u)) diag_.lane_total = (int)u;
-        if (iap2::tlvU(p, n, iap2::RGU_LANE_SHOWING, u)) diag_.lane_showing = (u != 0);
+        if (iap2::tlvU(p, n, iap2::RGU_LANE_SHOWING, u)) {
+            has_lane_showing_ = true;
+            diag_.lane_showing = (u != 0);
+        }
         bool got_dist = iap2::tlvU(p, n, iap2::RGU_DIST_MANEUVER, u);
         if (got_dist) { dist_m_ = (int64_t)u; has_dist_ = true; }
-        // Current maneuver index list (0x0D): keep full order so we can fall back if slot 0 hasn't arrived yet.
+        // Current maneuver index list (0x0D): first entry is current, second is next (for start-marker skip).
         iap2::Tlv list;
         if (iap2::tlvFind(p, n, iap2::RGU_MANEUVER_LIST, list)) {
             maneuver_list_.clear();
@@ -216,6 +494,7 @@ private:
             if (!maneuver_list_.empty()) {
                 int next_idx = maneuver_list_[0];
                 if (next_idx != cur_index_ && !got_dist) has_dist_ = false;
+                if (next_idx > cur_index_) markPassedManeuvers(next_idx);
                 cur_index_ = next_idx;
             }
         }
@@ -228,48 +507,186 @@ private:
         if (iap2::tlvU(p, n, iap2::RGM_INDEX, u)) idx = (int)u;
         // A 0x5202 with RGM_TYPE is a full maneuver snapshot; reset the slot so stale fields
         // (especially exit_angle) from an earlier route/maneuver at the same index never leak.
+        // A partial 0x5202 without RGM_TYPE merges into an existing maneuver without resetting its type.
         uint32_t ty = 0;
         bool has_type = iap2::tlvU(p, n, iap2::RGM_TYPE, ty);
-        CachedManeuver m = has_type ? CachedManeuver() : maneuvers_[idx];
-        m.present = true;
-        if (has_type) m.type = (int)ty;
+        std::map<int, CachedManeuver>::const_iterator prev = maneuvers_.find(idx);
+        CachedManeuver m = (!has_type && prev != maneuvers_.end()) ? prev->second : CachedManeuver();
+        if (has_type) {
+            m.present = true;
+            m.passed  = false;
+            m.type    = (int)ty;
+        }
         if (iap2::tlvU(p, n, iap2::RGM_DRIVING_SIDE, u)) m.driving_side = (int)u;
+        if (iap2::tlvU(p, n, iap2::RGM_JUNCTION_TYPE, u)) m.junction_type = (int)u;
         if (iap2::tlvU(p, n, iap2::RGM_DIST_BETWEEN, u)) { m.has_dist_between = true; m.dist_between_m = (int64_t)u; }
         int a;
-        if (iap2::tlvI16(p, n, iap2::RGM_EXIT_ANGLE, a)) { m.has_exit_angle = true; m.exit_angle = a; }
+        if (iap2::tlvI16(p, n, iap2::RGM_EXIT_ANGLE, a)) {
+            m.has_exit_angle = (a >= -360 && a <= 360);
+            m.exit_angle     = m.has_exit_angle ? a : 0;
+        }
+        // Collect all JunctionElementAngle values (packed s16 array or repeated 0x000A TLVs).
+        {
+            bool saw_junc_angles = false;
+            iap2::TlvReader r(p, n);
+            iap2::Tlv t;
+            while (r.next(t)) {
+                if (t.id == iap2::RGM_JUNCTION_ANGLE) {
+                    if (!saw_junc_angles) {
+                        m.junction_angles.clear();
+                        saw_junc_angles = true;
+                    }
+                    for (size_t q = 0; q + 2 <= t.len && m.junction_angles.size() < 16; q += 2) {
+                        m.junction_angles.push_back((int)iap2::rdBE16s(t.data + q));
+                    }
+                }
+            }
+        }
+        std::string desc = iap2::tlvStr(p, n, iap2::RGM_DESCRIPTION);
+        if (!desc.empty()) m.description = desc;
         std::string ar = iap2::tlvStr(p, n, iap2::RGM_AFTER_ROAD);
         if (!ar.empty()) m.after_road = ar;
+
+        applyExitAngleFallback(m);
+
         maneuvers_[idx] = m;
-        diag_.last_maneuver_type = m.type;
-        if (cur_index_ < 0) cur_index_ = idx;   // no list yet: track the latest
+        if (m.present) diag_.last_maneuver_type = m.type;
+        if (cur_index_ < 0 && m.present) cur_index_ = idx; // no list yet: track the latest
         last_index_ = idx;
     }
 
     void onLane(const uint8_t* p, size_t n) {
-        (void)p; (void)n;
         diag_.n_lane++;
-        // 0x5204 lane wire layout is confirmed on-car (P0/P4). The 0x5201 lane counters
-        // (total/showing) already feed diagnostics; per-lane KOMBI arrows are wired after capture.
+        uint32_t idx_u = 0;
+        if (!iap2::tlvU(p, n, iap2::RGL_INDEX, idx_u)) return;
+        int idx = (int)idx_u;
+
+        CachedLaneSet set;
+        set.present = true;
+
+        iap2::TlvReader r(p, n);
+        iap2::Tlv t;
+        while (r.next(t)) {
+            if (t.id != iap2::RGL_LANE_INFORMATIONS) continue;
+            iap2::TlvReader sub(t.data, t.len);
+            iap2::Tlv st;
+            bool have_cur = false;
+            while (sub.next(st)) {
+                if (st.id == iap2::RGLI_POSITION || !have_cur) {
+                    if (set.lanes.size() >= kombi::LANE_MAX) break;
+                    CachedLane nl;
+                    if (st.id == iap2::RGLI_POSITION && st.len >= 1) {
+                        nl.pos = (st.len >= 2) ? iap2::rdBE16(st.data) : (uint16_t)st.data[0];
+                    } else {
+                        nl.pos = (uint16_t)set.lanes.size();
+                    }
+                    set.lanes.push_back(nl);
+                    have_cur = true;
+                }
+                CachedLane& cur = set.lanes.back();
+                if (st.id == iap2::RGLI_STATUS && st.len >= 1) {
+                    cur.status = st.data[0];
+                } else if (st.id == iap2::RGLI_ANGLES) {
+                    for (size_t q = 0; q + 2 <= st.len && cur.angles.size() < 4; q += 2) {
+                        cur.angles.push_back((int)iap2::rdBE16s(st.data + q));
+                    }
+                } else if (st.id == iap2::RGLI_HIGHLIGHT && st.len >= 2) {
+                    cur.has_highlight = true;
+                    cur.highlight_angle = (int)iap2::rdBE16s(st.data);
+                }
+            }
+        }
+
+        // Stable insertion sort by position left-to-right.
+        for (size_t i = 1; i < set.lanes.size(); ++i) {
+            for (size_t j = i; j > 0 && set.lanes[j - 1].pos > set.lanes[j].pos; --j) {
+                CachedLane tmp = set.lanes[j];
+                set.lanes[j] = set.lanes[j - 1];
+                set.lanes[j - 1] = tmp;
+            }
+        }
+
+        lane_sets_[idx] = set;
+        while (lane_sets_.size() > 64) {
+            std::map<int, CachedLaneSet>::iterator it = lane_sets_.begin();
+            if (has_lane_index_ && it->first == lane_index_) {
+                ++it;
+                if (it == lane_sets_.end()) break;
+            }
+            lane_sets_.erase(it);
+        }
     }
 
-    const CachedManeuver* currentManeuver() const {
-        for (size_t i = 0; i < maneuver_list_.size(); ++i) {
-            std::map<int, CachedManeuver>::const_iterator it = maneuvers_.find(maneuver_list_[i]);
-            if (it != maneuvers_.end() && it->second.present) return &it->second;
+    void resolveEffectiveDistance(const CachedManeuver* man, bool skipped_start,
+                                  bool& out_has_dist, int64_t& out_dist_m) const {
+        out_has_dist = false;
+        out_dist_m = 0;
+        if (skipped_start) {
+            if (man && man->has_dist_between && man->dist_between_m > 0) {
+                out_has_dist = true;
+                out_dist_m = man->dist_between_m;
+                return;
+            }
+        }
+        if (has_dist_) {
+            out_has_dist = true;
+            out_dist_m = dist_m_;
+        } else if (man && man->has_dist_between) {
+            out_has_dist = true;
+            out_dist_m = man->dist_between_m;
+        }
+    }
+
+    const CachedManeuver* resolveCurrentManeuver(int& out_idx, bool& out_skipped_start) const {
+        out_idx = -1;
+        out_skipped_start = false;
+        if (!maneuver_list_.empty()) {
+            int idx0 = maneuver_list_[0];
+            std::map<int, CachedManeuver>::const_iterator it0 = maneuvers_.find(idx0);
+            if (it0 == maneuvers_.end() || !it0->second.present || it0->second.passed) {
+                return 0; // wait for idx0's 0x5202 rather than flashing a later or stale maneuver
+            }
+            const CachedManeuver* m0 = &it0->second;
+            // Skip start-route marker (type 11) within 30 m when the first real turn is already present.
+            if (m0->type == IM_START_ROUTE && (!has_dist_ || dist_m_ <= 30) && maneuver_list_.size() >= 2) {
+                int idx1 = maneuver_list_[1];
+                if (idx1 != idx0) {
+                    std::map<int, CachedManeuver>::const_iterator it1 = maneuvers_.find(idx1);
+                    if (it1 != maneuvers_.end() && it1->second.present && !it1->second.passed &&
+                        it1->second.type != IM_START_ROUTE) {
+                        out_idx = idx1;
+                        out_skipped_start = true;
+                        return &it1->second;
+                    }
+                }
+            }
+            out_idx = idx0;
+            return m0;
         }
         int idx = cur_index_ >= 0 ? cur_index_ : last_index_;
         std::map<int, CachedManeuver>::const_iterator it = maneuvers_.find(idx);
-        if (it != maneuvers_.end() && it->second.present) return &it->second;
+        if (it != maneuvers_.end() && it->second.present && !it->second.passed) {
+            out_idx = idx;
+            return &it->second;
+        }
         return 0;
     }
 
     std::map<int, CachedManeuver> maneuvers_;
+    std::map<int, CachedLaneSet>  lane_sets_;
     std::vector<int> maneuver_list_;
     int cur_index_;
     int last_index_;
     std::string current_road_;
     int64_t dist_m_;
     bool has_dist_;
+    int  lane_index_;
+    bool has_lane_index_;
+    bool has_lane_showing_;
+    int64_t lanes_within_m_;
+    mutable LaneHoldState lane_hold_;
+    mutable bool lanes_near_;
+    mutable int  lanes_near_idx_;
     RgiDiag diag_;
 };
 

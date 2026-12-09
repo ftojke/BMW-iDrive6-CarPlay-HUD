@@ -1017,9 +1017,11 @@ public:
         : graph_(0xC8u, 255), client_(cluster_ip, 30502),
           cluster_ip_(cluster_ip), log_path_(log_path), threshold_m_(threshold_m),
           route_shown_(false), inplace_ok_(true), pip_ready_(false), pip_failed_route_(false),
-          pip_attached_on_graph_(false), in_gs3_display_(false),
+          pip_attached_on_graph_(false), in_gs3_mode_(false), in_gs3_display_(false),
+          gs3_exit_ms_(0),
           last_dir_(-1), last_unit_(-1), last_pos_m_(-1.0),
-          pic_seq_(0), shown_bar_(1.0f), last_post_ms_(0), last_b006_dist_ms_(0) {}
+          pic_seq_(0), shown_bar_(1.0f), last_posted_bar_(-1.0f),
+          last_post_ms_(0), last_b006_dist_ms_(0) {}
 
     ~HgRuntime() { clearRoute(); }
 
@@ -1044,10 +1046,6 @@ public:
             }
         }
 
-        // 3. Render & post High-Guidance frame to Display 1 BEFORE telling 0xB006 to enter GS 3
-        bool want_gs3 = pip_ready_ && (st.has_distance != 0) &&
-                        st.distance_m >= 0 && st.distance_m <= threshold_m_;
-
         std::string rawRoad = cp::kombi::formatRoundaboutRoad(
             (st.road[0] != '\0') ? std::string(st.road) : std::string(),
             st.roundabout_exit);
@@ -1067,12 +1065,30 @@ public:
         }
         bool same_maneuver = route_shown_ && (st.direction == last_dir_) && (road == last_road_);
 
+        // 3. Deterministic GS 3 gate with +40 m exit hysteresis and initial "0 m" placeholder guard:
+        //   - Enter GS 3 only when distance is in [10..threshold_m_] (or arrival in [0..threshold_m_]),
+        //     so a brand-new Waze maneuver starting at "0 m" before jumping to "2.5 km" stays in GS 2.
+        //   - Once in GS 3 on the same maneuver, stay in GS 3 across [0..threshold_m_ + 40] so GPS/OCR
+        //     jitter around 220 m never oscillates between GS 2 and GS 3.
+        bool want_gs3 = false;
+        if (pip_ready_ && st.has_distance != 0 && st.distance_m >= 0) {
+            if (in_gs3_mode_ && same_maneuver) {
+                want_gs3 = (st.distance_m <= threshold_m_ + 40);
+            } else {
+                want_gs3 = (st.distance_m <= threshold_m_) &&
+                           (st.distance_m >= 10 || st.arrival != 0);
+            }
+        }
+
+        // When entering/updating GS 3, render & post the arrow to Display 1 BEFORE telling 0xB006
+        // to attach 0x02000000 so Display 1 is never blank when KOMBI switches into GS 3.
         if (want_gs3) {
+            gs3_exit_ms_ = 0;
             float target_bar = (float)st.distance_m / (float)threshold_m_;
             if (target_bar < 0.0f) target_bar = 0.0f;
             if (target_bar > 1.0f) target_bar = 1.0f;
 
-            if (!in_gs3_display_ || !same_maneuver || (target_bar - shown_bar_) > 0.15f) {
+            if (!in_gs3_mode_ || !same_maneuver || (target_bar - shown_bar_) > 0.15f) {
                 shown_bar_ = target_bar;
             } else {
                 shown_bar_ += (target_bar - shown_bar_) * 0.55f;
@@ -1080,7 +1096,7 @@ public:
 
             bool bar_changed = fabsf(shown_bar_ - last_posted_bar_) >= 0.004f;
             bool cadence_due = (now - last_post_ms_) >= 250;
-            if (!in_gs3_display_ || !same_maneuver || sink_switched || bar_changed || cadence_due) {
+            if (!in_gs3_display_ || !in_gs3_mode_ || !same_maneuver || sink_switched || bar_changed || cadence_due) {
                 cp::hg::RenderParams rp;
                 rp.direction       = st.direction;
                 rp.roundabout_exit = st.roundabout_exit;
@@ -1105,33 +1121,52 @@ public:
                     last_post_ms_ = now;
                 }
             }
-        } else if (in_gs3_display_ && pip_ready_) {
-            cp::hg::RenderParams rp;
-            unsigned meta = (sink_.sink().kind == cp::hg::SINK_HUD)
-                                ? cp::hg::META_HUD_MAP
-                                : cp::hg::META_CLUSTER_MAP;
-            uint16_t seq = (uint16_t)((0x5678u + (++pic_seq_)) & 0xFFFFu);
-            screen_.present(seq, meta, (int)sink_.sink().width, (int)sink_.sink().height,
-                            rp, true, log_path_);
-            in_gs3_display_ = false;
+        } else if (in_gs3_mode_) {
+            // Mark exit timestamp; DO NOT blank Display 1 yet — send 0xB006 (0x07=0xFFFFFFFF) FIRST,
+            // and keep the arrow visible on Display 1 during KOMBI's ~400 ms GS 3 -> GS 2 transition!
+            gs3_exit_ms_ = now;
         }
+        in_gs3_mode_ = want_gs3;
 
-        // 4. Push 0xB006 Guidance graph / distance + route position update
+        // 4. Push 0xB006 Guidance graph / surgical PiP toggle / distance + route position update.
+        // Only attach 0x02000000 while want_gs3 is true (with KOMBI thr[2] = threshold_m_ + 60 so KOMBI
+        // never hovers on its internal threshold edge); in GS 2, 0x07 carries 0xFFFFFFFF so KOMBI stays
+        // 100% locked onto its native GS 2 arrow.
         double pos_m = cp::hg::computeRoutePositionM(st.has_distance != 0, st.distance_m, threshold_m_);
-        bool attach_pip = pip_ready_;
+        bool attach_pip = want_gs3;
+        double kombi_thr_m = (double)(threshold_m_ + 60);
         nbt::kombinav::KombiLanes lanes;
         for (int i = 0; i < st.lane_count && i < 8; ++i) {
             lanes.push_back(nbt::kombinav::KombiLane(st.lane_kind[i], st.lane_arrow[i]));
         }
         const nbt::kombinav::KombiLanes* lp = lanes.empty() ? 0 : &lanes;
+        bool lanes_same = (lanes == last_lanes_);
         std::string detail;
 
-        if (same_maneuver && attach_pip == pip_attached_on_graph_) {
+        if (same_maneuver && lanes_same && attach_pip != pip_attached_on_graph_) {
+            std::vector<nbt::kombinav::Frame> tframes;
+            if (cp::hg::buildPipToggleUpdateFrames(graph_, attach_pip, kombi_thr_m, dist, unit, pos_m, tframes) &&
+                client_.send(tframes, &detail) == nbt::kombinav::KombiClient::kOk) {
+                pip_attached_on_graph_ = attach_pip;
+                last_dist_ = dist;
+                last_unit_ = unit;
+                last_pos_m_ = pos_m;
+                last_b006_dist_ms_ = now;
+                blankAfterGs2Settled(now);
+                return;
+            }
+        }
+
+        if (same_maneuver && lanes_same && attach_pip == pip_attached_on_graph_) {
+            blankAfterGs2Settled(now);
             bool text_same = (dist == last_dist_ && unit == last_unit_);
             bool pos_same  = fabs(pos_m - last_pos_m_) < 0.5;
-            if (text_same && pos_same) return;
+            // Refresh 0x11 route position at 1 Hz while lanes are active so G30 KOMBI keeps the lane
+            // row lit even when the car is stopped at a traffic light.
+            bool lane_keepalive_due = !lanes.empty() && (now - last_b006_dist_ms_) >= 1000;
+            if (text_same && pos_same && !lane_keepalive_due) return;
             // Throttle pure sub-text position updates to 250 ms
-            if (text_same && (now - last_b006_dist_ms_) < 220) return;
+            if (text_same && !lane_keepalive_due && (now - last_b006_dist_ms_) < 220) return;
 
             std::vector<nbt::kombinav::Frame> frames;
             if (!cp::hg::buildDistanceUpdateFrames(graph_, dist, unit, pos_m, frames)) return;
@@ -1147,7 +1182,7 @@ public:
         if (route_shown_ && inplace_ok_) {
             std::vector<nbt::kombinav::Frame> frames;
             if (graph_.maneuver(st.direction, road, dist, unit, frames, lp)) {
-                cp::hg::patchGraphForHg(graph_, frames, attach_pip, (double)threshold_m_, pos_m, true);
+                cp::hg::patchGraphForHg(graph_, frames, attach_pip, kombi_thr_m, pos_m, true);
                 nbt::kombinav::KombiClient::Result r = client_.send(frames, &detail);
                 if (r == nbt::kombinav::KombiClient::kOk) {
                     last_dir_ = st.direction;
@@ -1155,8 +1190,10 @@ public:
                     last_dist_ = dist;
                     last_unit_ = unit;
                     last_pos_m_ = pos_m;
+                    last_lanes_ = lanes;
                     pip_attached_on_graph_ = attach_pip;
                     last_b006_dist_ms_ = now;
+                    blankAfterGs2Settled(now);
                     return;
                 }
                 if (r == nbt::kombinav::KombiClient::kRejected) {
@@ -1170,7 +1207,7 @@ public:
 
         std::vector<nbt::kombinav::Frame> frames;
         if (!graph_.start(st.direction, road, dist, unit, frames, lp)) return;
-        cp::hg::patchGraphForHg(graph_, frames, attach_pip, (double)threshold_m_, pos_m, false);
+        cp::hg::patchGraphForHg(graph_, frames, attach_pip, kombi_thr_m, pos_m, false);
         if (client_.send(frames, &detail) == nbt::kombinav::KombiClient::kOk) {
             route_shown_ = true;
             last_dir_ = st.direction;
@@ -1178,8 +1215,34 @@ public:
             last_dist_ = dist;
             last_unit_ = unit;
             last_pos_m_ = pos_m;
+            last_lanes_ = lanes;
             pip_attached_on_graph_ = attach_pip;
             last_b006_dist_ms_ = now;
+            blankAfterGs2Settled(now);
+        }
+    }
+
+    // Steps aside for BMW factory navigation WITHOUT sending 0xB006 cancel/detach (which would cancel
+    // the driver's factory route on shared handle 0xC8), while releasing Display 1, 0xB009, and .120.
+    void yieldRoute() {
+        bool had_any = route_shown_ || pip_ready_;
+        client_.close();
+        closePipOnly();
+        route_shown_ = false;
+        inplace_ok_ = true;
+        pip_failed_route_ = false;
+        pip_attached_on_graph_ = false;
+        in_gs3_mode_ = false;
+        in_gs3_display_ = false;
+        gs3_exit_ms_ = 0;
+        last_dir_ = -1;
+        last_unit_ = -1;
+        last_pos_m_ = -1.0;
+        last_road_.clear();
+        last_dist_.clear();
+        last_lanes_.clear();
+        if (had_any) {
+            hg_log(log_path_, "hg: yielded to BMW factory navigation (PiP released, 0xB006 untouched)");
         }
     }
 
@@ -1199,17 +1262,36 @@ public:
         inplace_ok_ = true;
         pip_failed_route_ = false;
         pip_attached_on_graph_ = false;
+        in_gs3_mode_ = false;
         in_gs3_display_ = false;
+        gs3_exit_ms_ = 0;
         last_dir_ = -1;
         last_unit_ = -1;
         last_pos_m_ = -1.0;
         last_road_.clear();
         last_dist_.clear();
+        last_lanes_.clear();
     }
 
     bool isRouteShown() const { return route_shown_; }
 
 private:
+    // Blanks Display 1 only AFTER 0xB006 has detached 0x02000000 and KOMBI has had >= 600 ms to
+    // finish transitioning back to its native GS 2 arrow (prevents any blank-arrow gap).
+    void blankAfterGs2Settled(int64_t now) {
+        if (!in_gs3_mode_ && in_gs3_display_ && !pip_attached_on_graph_ && pip_ready_ &&
+            gs3_exit_ms_ > 0 && (now - gs3_exit_ms_) >= 600) {
+            cp::hg::RenderParams rp;
+            unsigned meta = (sink_.sink().kind == cp::hg::SINK_HUD)
+                                ? cp::hg::META_HUD_MAP
+                                : cp::hg::META_CLUSTER_MAP;
+            uint16_t seq = (uint16_t)((0x5678u + (++pic_seq_)) & 0xFFFFu);
+            screen_.present(seq, meta, (int)sink_.sink().width, (int)sink_.sink().height,
+                            rp, true, log_path_);
+            in_gs3_display_ = false;
+            gs3_exit_ms_ = 0;
+        }
+    }
     bool openPipPipeline() {
         if (!alias_.acquire(log_path_)) return false;
         if (!sink_.open(cluster_ip_.c_str(), "160.48.199.120", log_path_)) {
@@ -1260,7 +1342,9 @@ private:
         sink_.close(pip_ready_ ? log_path_ : 0);
         alias_.release(pip_ready_ ? log_path_ : 0);
         pip_ready_ = false;
+        in_gs3_mode_ = false;
         in_gs3_display_ = false;
+        gs3_exit_ms_ = 0;
     }
 
     nbt::kombinav::Graph graph_;
@@ -1278,13 +1362,16 @@ private:
     bool pip_ready_;
     bool pip_failed_route_;
     bool pip_attached_on_graph_;
+    bool in_gs3_mode_;
     bool in_gs3_display_;
+    int64_t gs3_exit_ms_;
 
     int last_dir_;
     int last_unit_;
     double last_pos_m_;
     std::string last_road_;
     std::string last_dist_;
+    nbt::kombinav::KombiLanes last_lanes_;
 
     unsigned pic_seq_;
     float shown_bar_;
@@ -1489,12 +1576,14 @@ int main(int argc, char** argv) {
 
         cp_hg_state_t st;
         bool have = read_hg_state(st);
-        bool owner_ok = have && st.active == 1 &&
-                        (st.owner_pid <= 1 || pid_is_alive((long)st.owner_pid));
+        bool owner_alive = have && (st.owner_pid <= 1 || pid_is_alive((long)st.owner_pid));
 
-        if (owner_ok) {
+        if (owner_alive && st.active == CP_HG_ACTIVE_GUIDING) {
             rt.stepManeuver(st);
             sleep_ms(120);
+        } else if (have && st.active == CP_HG_ACTIVE_YIELD) {
+            rt.yieldRoute();
+            sleep_ms(150);
         } else {
             if (rt.isRouteShown()) {
                 rt.clearRoute();

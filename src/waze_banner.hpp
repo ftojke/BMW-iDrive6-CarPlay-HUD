@@ -1544,11 +1544,14 @@ public:
         : debounce_n_(debounce_frames < 1 ? 1 : debounce_frames),
           hold_ms_(card_hold_ms),
           cand_dir_(-1), cand_rb_(0), cand_arr_(false), cand_count_(0),
-          last_seen_ms_(0), active_(false) {}
+          cand_road_count_(0),
+          last_seen_ms_(0), last_nonzero_dist_ms_(0), active_(false) {}
 
     void reset() {
         cand_dir_ = -1; cand_rb_ = 0; cand_arr_ = false; cand_count_ = 0;
+        cand_road_.clear(); cand_road_count_ = 0;
         last_seen_ms_ = 0;
+        last_nonzero_dist_ms_ = 0;
         active_ = false;
         cur_ = ParsedBanner();
     }
@@ -1575,17 +1578,43 @@ public:
             cand_rb_ = obs.roundabout_exit;
             cand_arr_ = obs.arrival;
             cand_count_ = debounce_n_;
-            // Immediate distance updates
-            cur_.dist_text = obs.dist_text;
-            cur_.unit = obs.unit;
-            cur_.distance_m = obs.distance_m;
-            cur_.dist_score = obs.dist_score;
+            // Reject impossible >150m -> 0m transient Waze recalculation drops (e.g. 2.5 km -> 0 m -> 2.4 km)
+            // so cphud-hg never falsely enters High-Guidance at highway/boulevard distances.
+            bool bogus_zero_drop = (obs.distance_m == 0 && cur_.distance_m > 150 &&
+                                    last_nonzero_dist_ms_ > 0 && (now_ms - last_nonzero_dist_ms_) < 5000);
+            if (!bogus_zero_drop) {
+                cur_.dist_text = obs.dist_text;
+                cur_.unit = obs.unit;
+                cur_.distance_m = obs.distance_m;
+                cur_.dist_score = obs.dist_score;
+                if (obs.distance_m > 0) last_nonzero_dist_ms_ = now_ms;
+            }
             cur_.layout = obs.layout;
             cur_.icon_angle = obs.icon_angle;
-            // StreetHold: update street if confident and non-empty
-            if (!obs.road.empty() && obs.street_score >= 0.62f) {
-                cur_.road = obs.road;
-                cur_.street_score = obs.street_score;
+            // StreetHold: populate an initially empty street immediately; require 2 consecutive matching
+            // frames + strong confidence before replacing an already-shown street on the same maneuver.
+            float min_sscore = (!cur_.road.empty() && cur_.street_score >= 0.78f)
+                                   ? (cur_.street_score - 0.04f)
+                                   : 0.62f;
+            if (!obs.road.empty() && obs.street_score >= min_sscore) {
+                if (cur_.road.empty() || obs.road == cur_.road) {
+                    cur_.road = obs.road;
+                    if (obs.street_score > cur_.street_score) cur_.street_score = obs.street_score;
+                    cand_road_.clear();
+                    cand_road_count_ = 0;
+                } else {
+                    if (obs.road == cand_road_) ++cand_road_count_;
+                    else { cand_road_ = obs.road; cand_road_count_ = 1; }
+                    if (cand_road_count_ >= 2) {
+                        cur_.road = obs.road;
+                        cur_.street_score = obs.street_score;
+                        cand_road_.clear();
+                        cand_road_count_ = 0;
+                    }
+                }
+            } else {
+                cand_road_.clear();
+                cand_road_count_ = 0;
             }
             return cur_;
         }
@@ -1606,6 +1635,9 @@ public:
             bool was_active = active_;
             active_ = true;
             cur_ = obs;
+            cand_road_.clear();
+            cand_road_count_ = 0;
+            if (obs.distance_m > 0) last_nonzero_dist_ms_ = now_ms;
             if (cur_.road.empty() && was_active && !prev_road.empty()) {
                 cur_.road = prev_road;
                 cur_.street_score = prev_sscore;
@@ -1623,7 +1655,10 @@ private:
     int cand_rb_;
     bool cand_arr_;
     int cand_count_;
+    std::string cand_road_;
+    int cand_road_count_;
     int64_t last_seen_ms_;
+    int64_t last_nonzero_dist_ms_;
     bool active_;
     ParsedBanner cur_;
 };

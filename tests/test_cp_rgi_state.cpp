@@ -208,6 +208,164 @@ static int test_nul_strings_and_maneuver_distance_fallback() {
     CHECK(v.has_dist);
     CHECK_STR(v.dist_text, "350");
     CHECK_EQ(v.kombi_unit, kombi::U_M);
+    CHECK(v.road_is_fallback);
+    return 0;
+}
+
+// 0x5204 LaneGuidanceInformation: sorting by position, highlight override, smart lane hold, and 800m gate.
+static int test_lanes_decode_hold_and_distance_gate() {
+    RgiState st;
+    // Build 0x5204 set #3 out of position order: pos 2 (right only, not good), pos 0 (left+straight, preferred -90),
+    // pos 1 (left, good).
+    std::vector<uint8_t> lp;
+    t::u16(lp, iap2::RGL_INDEX, 3);
+    const int a_right[1] = { 90 };
+    const int a_ls[2]    = { 0, -90 };
+    const int a_left[1]  = { -90 };
+    t::laneInfo(lp, 2, 0, a_right, 1, 1000);
+    t::laneInfo(lp, 0, 2, a_ls,    2, -90);
+    t::laneInfo(lp, 1, 1, a_left,  1, -90);
+    feed(st, t::framed(iap2::MSG_RG_LANE, lp));
+
+    feed(st, maneuver(0, IM_LEFT_TURN, "Jurija Gagarina", 0));
+
+    // At 1200 m (> 800 m gate): lanes are captured for hold, but gated from KOMBI display.
+    std::vector<uint8_t> u1;
+    t::u8(u1,  iap2::RGU_ROUTE_STATE,     iap2::RS_ROUTE_SET);
+    t::str(u1, iap2::RGU_SOURCE_NAME,     "Apple Maps");
+    t::u8(u1,  iap2::RGU_SOURCE_SUPPORTS, 1);
+    t::u16(u1, iap2::RGU_MANEUVER_LIST,   0);
+    t::u32(u1, iap2::RGU_DIST_MANEUVER,   1200);
+    t::u16(u1, iap2::RGU_LANE_CUR_INDEX,  3);
+    t::u8(u1,  iap2::RGU_LANE_SHOWING,    1);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u1));
+
+    kombi::Lanes kl;
+    CHECK(!st.kombiLanes(kl));
+
+    // App clears LaneGuidanceShowing=0 at 950 m, then car approaches 750 m (<= 800 m): held lanes appear!
+    std::vector<uint8_t> u2;
+    t::u8(u2,  iap2::RGU_LANE_SHOWING,  0);
+    t::u32(u2, iap2::RGU_DIST_MANEUVER, 750);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u2));
+
+    CHECK(st.kombiLanes(kl));
+    CHECK_EQ(kl.size(), 3u);
+    CHECK_EQ(kl[0].kind,  kombi::LANE_TAKE);
+    CHECK_EQ(kl[0].arrow, kombi::DIR_LEFT);
+    CHECK_EQ(kl[1].kind,  kombi::LANE_TAKE);
+    CHECK_EQ(kl[1].arrow, kombi::DIR_LEFT);
+    CHECK_EQ(kl[2].kind,  kombi::LANE_OTHER);
+    CHECK_EQ(kl[2].arrow, kombi::DIR_RIGHT);
+
+    // Small GPS jump to 840 m (within +150 m hold-back AND <= 800 + 200 m slack) keeps lanes lit.
+    std::vector<uint8_t> u3;
+    t::u32(u3, iap2::RGU_DIST_MANEUVER, 840);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u3));
+    CHECK(st.kombiLanes(kl));
+    CHECK_EQ(kl.size(), 3u);
+
+    // Driving down to 50 m, then > 150 m away (missed turn -> 250 m) drops held lanes cleanly.
+    std::vector<uint8_t> u4;
+    t::u32(u4, iap2::RGU_DIST_MANEUVER, 50);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u4));
+    CHECK(st.kombiLanes(kl));
+
+    std::vector<uint8_t> u5;
+    t::u32(u5, iap2::RGU_DIST_MANEUVER, 250);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u5));
+    CHECK(!st.kombiLanes(kl));
+    return 0;
+}
+
+// Start-marker skip (type 11 within 30 m), roundabout nth_exit + o'clock fallbacks, partial 0x5202 merge,
+// and reroute stale-maneuver protection.
+static int test_start_marker_skip_and_fallbacks() {
+    RgiState st;
+
+    // Maneuver 0 = IM_START_ROUTE, Maneuver 1 = IM_RIGHT_TURN (180 m step length).
+    feed(st, maneuver(0, IM_START_ROUTE, "Start Rd", 0));
+    {
+        std::vector<uint8_t> m1;
+        t::u16(m1, iap2::RGM_INDEX, 1);
+        t::u8(m1,  iap2::RGM_TYPE, IM_RIGHT_TURN);
+        t::str(m1, iap2::RGM_AFTER_ROAD, "Nemanjina");
+        t::u32(m1, iap2::RGM_DIST_BETWEEN, 180);
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, m1));
+    }
+    {
+        std::vector<uint8_t> u;
+        t::u8(u,  iap2::RGU_ROUTE_STATE, iap2::RS_ROUTE_SET);
+        t::str(u, iap2::RGU_SOURCE_NAME, "Google Maps");
+        t::u8(u,  iap2::RGU_SOURCE_SUPPORTS, 1);
+        t::u32(u, iap2::RGU_DIST_MANEUVER, 10); // 10 m to start marker
+        uint8_t list[4] = { 0, 0, 0, 1 };       // [0, 1]
+        iap2::putTlv(u, iap2::RGU_MANEUVER_LIST, list, sizeof(list));
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+
+    CpView v;
+    CHECK(st.currentView(v));
+    CHECK_EQ(v.maneuver_index, 1);
+    CHECK_EQ(v.kombi_dir, kombi::DIR_RIGHT);
+    CHECK_STR(v.road, "Nemanjina");
+    CHECK_STR(v.dist_text, "150"); // 180 m rounded in 50 m steps
+
+    // Advance to maneuver 1 -> marks maneuver 0 as passed.
+    feed(st, update(iap2::RS_ROUTE_SET, 0, -1, 1, 140, 2));
+    CHECK(st.currentView(v));
+    CHECK_EQ(v.maneuver_index, 1);
+
+    // Partial 0x5202 update on maneuver 1 (without RGM_TYPE) updates road without wiping IM_RIGHT_TURN.
+    {
+        std::vector<uint8_t> pm;
+        t::u16(pm, iap2::RGM_INDEX, 1);
+        t::str(pm, iap2::RGM_AFTER_ROAD, "Nemanjina St");
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, pm));
+    }
+    CHECK(st.currentView(v));
+    CHECK_EQ(v.kombi_dir, kombi::DIR_RIGHT);
+    CHECK_STR(v.road, "Nemanjina St");
+
+    // Reroute jumps maneuver_list back to [0] BEFORE fresh 0x5202(0) arrives -> must NOT flash old passed 0!
+    feed(st, update(iap2::RS_ROUTE_SET, 0, -1, 0, 220, 2));
+    CHECK(!st.currentView(v));
+
+    // Fresh 0x5202(0): 3-arm Y-roundabout (junction angles: +180 entry, +45 exit 1, -135 exit 2) with NO field 11.
+    {
+        std::vector<uint8_t> rb;
+        t::u16(rb, iap2::RGM_INDEX, 0);
+        t::u8(rb,  iap2::RGM_TYPE, /*ROUNDABOUT_EXIT_2*/29);
+        t::u8(rb,  iap2::RGM_DRIVING_SIDE, 0);
+        t::u8(rb,  iap2::RGM_JUNCTION_TYPE, 1);
+        uint8_t angs[6] = {
+            0x00, 0xB4, // +180 (entry)
+            0x00, 0x2D, // +45  (exit 1)
+            0xFF, 0x79  // -135 (exit 2)
+        };
+        iap2::putTlv(rb, iap2::RGM_JUNCTION_ANGLE, angs, sizeof(angs));
+        t::str(rb, iap2::RGM_AFTER_ROAD, "Autokomanda");
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, rb));
+    }
+    CHECK(st.currentView(v));
+    CHECK(v.has_exit_angle);
+    CHECK_EQ(v.exit_angle, -135);
+    CHECK_EQ(v.kombi_dir, kombi::DIR_ROUNDABOUT_CCW_TL);
+
+    // Description clock fallback ("Take the 9 o'clock exit") when field 11 is absent.
+    {
+        std::vector<uint8_t> rb2;
+        t::u16(rb2, iap2::RGM_INDEX, 0);
+        t::u8(rb2,  iap2::RGM_TYPE, IM_EXIT_ROUNDABOUT);
+        t::u8(rb2,  iap2::RGM_DRIVING_SIDE, 0);
+        t::str(rb2, iap2::RGM_DESCRIPTION, "Take the 9 o'clock exit");
+        t::str(rb2, iap2::RGM_AFTER_ROAD, "Slavija");
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, rb2));
+    }
+    CHECK(st.currentView(v));
+    CHECK(v.has_exit_angle);
+    CHECK_EQ(v.exit_angle, -90);
+    CHECK_EQ(v.kombi_dir, kombi::DIR_ROUNDABOUT_CCW_L);
     return 0;
 }
 
@@ -221,5 +379,7 @@ int main() {
     test_arrival_view();
     test_stop_resets();
     test_nul_strings_and_maneuver_distance_fallback();
+    test_lanes_decode_hold_and_distance_gate();
+    test_start_marker_skip_and_fallbacks();
     TEST_RETURN();
 }

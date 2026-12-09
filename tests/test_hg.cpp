@@ -5,10 +5,16 @@
 #include "../src/hg_ipc.h"
 #include "../src/hg_kombi.hpp"
 #include "../src/hg_render.hpp"
+#include "../src/bmw_route_watch.hpp"
 
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 static void test_metadata_encoding() {
     uint8_t row[128];
@@ -127,6 +133,117 @@ static void test_pip_setup_and_graph_patching() {
     CHECK_EQ(det[0].method, 0x000B);
     CHECK_EQ(nbt::kombinav::getU32(det[0].body, 35), 0xFFFFFFFFu);
     CHECK_EQ(det[1].method, 0x0004);
+
+    // Surgical GS 2 <-> GS 3 toggle frames in factory order (0x22 -> 0x07 -> 0x11 -> 0x21 -> 0x1D -> 0x0004)
+    std::vector<nbt::kombinav::Frame> tog;
+    CHECK(cp::hg::buildPipToggleUpdateFrames(g, true, 280.0, "210", cp::kombi::U_M, 3952.0 + 210.0, tog));
+    CHECK_EQ(tog.size(), 6u);
+    CHECK_EQ(tog[0].method, 0x000A);
+    CHECK(fabs(nbt::kombinav::getF64(&tog[0].body[38]) - 280.0) < 1e-6);
+    CHECK_EQ(tog[1].method, 0x000B);
+    CHECK_EQ(nbt::kombinav::getU32(tog[1].body, 35), 0x02000000u);
+    CHECK_EQ(tog.back().method, 0x0004);
+
+    // In-place maneuver() with append_pos_tail=true inserts 0x11 BEFORE first 0x0004 and ends with 0x0004
+    std::vector<nbt::kombinav::Frame> mf;
+    CHECK(g.maneuver(cp::kombi::DIR_RIGHT, "Bulevar Zorana Djindjica", "350", cp::kombi::U_M, mf));
+    cp::hg::patchGraphForHg(g, mf, false, 280.0, 3952.0 + 380.0, true);
+    CHECK_EQ(mf.back().method, 0x0004);
+    bool saw_pos_before_commit = false;
+    for (size_t i = 0; i < mf.size(); ++i) {
+        if (mf[i].method == 0x0009 && mf[i].body.size() >= 30 && mf[i].body[8] == 17) {
+            CHECK(fabs(nbt::kombinav::getF64(&mf[i].body[22]) - (3952.0 + 380.0)) < 1e-6);
+            saw_pos_before_commit = true;
+        }
+        if (mf[i].method == 0x0004) break;
+    }
+    CHECK(saw_pos_before_commit);
+
+    // With 0x1B lanes attached: patchGraphForHg widens lane section to [3952.0, 5552.0] so
+    // route_pos_m at 750 m (4702.0) and 150 m (4102.0) both lie strictly inside [d0 - d2, d0].
+    nbt::kombinav::KombiLanes kl;
+    kl.push_back(nbt::kombinav::KombiLane(cp::kombi::LANE_TAKE,  cp::kombi::DIR_LEFT));
+    kl.push_back(nbt::kombinav::KombiLane(cp::kombi::LANE_OTHER, cp::kombi::DIR_STRAIGHT));
+    std::vector<nbt::kombinav::Frame> lframes;
+    double pos_750 = cp::hg::computeRoutePositionM(true, 750, 220);
+    CHECK(g.start(cp::kombi::DIR_LEFT, "Jurija Gagarina", "750", cp::kombi::U_M, lframes, &kl));
+    cp::hg::patchGraphForHg(g, lframes, true, 220.0, pos_750, false);
+    int seen_1b = 0;
+    for (size_t i = 0; i < lframes.size(); ++i) {
+        const nbt::kombinav::Frame& f = lframes[i];
+        if (f.method == 0x0010 && f.body.size() >= 42 && f.body[8] == 0x1B) {
+            size_t tail = f.body.size() - 25;
+            double d0 = nbt::kombinav::getF64(&f.body[tail + 0]);
+            double d1 = nbt::kombinav::getF64(&f.body[tail + 8]);
+            double d2 = nbt::kombinav::getF64(&f.body[tail + 16]);
+            CHECK(fabs(d0 - d1) < 1e-6);
+            CHECK(fabs((d0 - d2) - 3952.0) < 1e-6);
+            CHECK(pos_750 >= (d0 - d2) && pos_750 <= d0);
+            CHECK(pos_near >= (d0 - d2) && pos_near <= d0);
+            ++seen_1b;
+        }
+    }
+    CHECK_EQ(seen_1b, 2);
+}
+
+static void test_bmw_route_watch() {
+    cp::BmwRouteWatch w;
+    w.reset(1000, 2000); // stream opened at t=1000 ms, settle window 2000 ms
+
+    // Backlog lines (< 3000 ms) must be ignored even if they mention an old factory route.
+    w.onLine("NavNBTEvoController: RouteGuidanceStarted", 1200);
+    w.onLine("MapViewer: NaviRouteVisibleInMap sourceHandle = 4", 1500);
+    CHECK(!w.active());
+
+    // Live factory route starts long after backlog (including when backlog was empty).
+    w.onLine("NavNBTEvoController: RouteGuidanceStarted", 25000);
+    CHECK(w.active());
+
+    // Active route handle = 12; old preview route 4 disabled ~1 s later must NOT end the yield!
+    w.onLine("MapViewer: NaviRouteVisibleInMap sourceHandle = 12", 25200);
+    CHECK_STR(w.routeId(), "12");
+    w.onLine("MapViewer: disable route: routeId 4", 26000);
+    CHECK(w.active());
+    // Prefix mismatch (routeId 120 vs 12) must NOT end the yield either.
+    w.onLine("MapViewer: disable route: routeId 120", 26500);
+    CHECK(w.active());
+
+    // Matching routeId 12 ends factory route yield cleanly.
+    w.onLine("MapViewer: disable route: routeId 12", 40000);
+    CHECK(!w.active());
+
+    // Explicit release when a new CarPlay route starts while BMW nav is guiding.
+    w.onLine("NavNBTEvoController: RouteGuidanceStarted", 50000);
+    CHECK(w.active());
+    w.release();
+    CHECK(!w.active());
+
+#ifndef _WIN32
+    // Stream reader (`BmwSlogReader`) chunked line assembly via NBT_SLOG_FILE.
+    const char* tmp_slog = "/dev/shmem/cphud_test_slog.txt";
+    FILE* f = fopen(tmp_slog, "wb");
+    if (!f) {
+        tmp_slog = "/tmp/cphud_test_slog.txt";
+        f = fopen(tmp_slog, "wb");
+    }
+    CHECK(f != 0);
+    if (f) {
+        fputs("some unrelated log line\n"
+              "NavNBTEvoController: RouteGuidanceStarted\r\n"
+              "MapViewer: NaviRouteVisibleInMap sourceHandle = 99\n"
+              "MapViewer: disable route: routeId 5\n", f);
+        fclose(f);
+    }
+    setenv("NBT_SLOG_FILE", tmp_slog, 1);
+    cp::BmwSlogReader sr;
+    sr.init(0, 0); // 0 ms settle so immediate test lines are live
+    sr.poll(1000);
+    CHECK(sr.active());
+    sr.stop();
+    CHECK(!sr.active());
+    unsetenv("NBT_SLOG_FILE");
+    unlink(tmp_slog);
+#endif
 }
 
 static void test_displaysink_codec() {
@@ -293,6 +410,7 @@ static void test_renderer_backing_and_bar_monotonicity() {
 int main() {
     test_metadata_encoding();
     test_pip_setup_and_graph_patching();
+    test_bmw_route_watch();
     test_displaysink_codec();
     test_renderer_backing_and_bar_monotonicity();
     TEST_RETURN();

@@ -425,7 +425,9 @@ static void cp_try_send_5200(void) {
 
 /* ---- worker: send 0x5200 when armed, push maneuvers to the KOMBI while guidance is on ---------------- */
 extern int  cp_kombi_open(void);          /* in cp_kombi.cpp: connect the SOME/IP client (reused NBT-AAD) */
+extern int  cp_kombi_poll_bmw_nav(int new_carplay_route_started);
 extern void cp_kombi_send(const cp_maneuver_t* m);
+extern void cp_kombi_yield(void);
 extern void cp_kombi_clear(void);
 extern void cp_kombi_close(void);
 
@@ -468,6 +470,7 @@ static int waze_read_maneuver(cp_maneuver_t* out) {
     age_ms = now_ms - st.ts_ms;
     if (age_ms < -2000 || age_ms > CP_WAZE_STALE_MS) return 0;
     out->valid           = 1;
+    out->maneuver_index  = -1;
     out->direction       = st.direction;
     out->roundabout_exit = st.roundabout_exit;
     out->arrival         = st.arrival;
@@ -479,13 +482,25 @@ static int waze_read_maneuver(cp_maneuver_t* out) {
     return 1;
 }
 
+#define CP_GUIDANCE_GAP_MS       8000  /* keep HUD/KOMBI arrow across brief route_state=0/Loading reroute blips */
+#define CP_UNKNOWN_INIT_WAIT_MS  3000  /* wait for 0x5202 maneuver details before first arrow */
+#define CP_UNKNOWN_SHOWN_WAIT_MS 8000  /* keep shown arrow while waiting for next maneuver's 0x5202 */
+
 static void* worker_main(void* arg) {
     int kombi_ready = 0, was_on = 0; /* 0=off, 1=native iAP2, 2=Waze screen capture */
-    static char last_sent_man[256] = "";
+    int ever_native_on = 0, last_was_arrival = 0, in_native_gap = 0;
+    int waiting_unknown = 0, prev_native_want = 0, bmw_yielded = 0;
+    int has_last_native_man = 0;
+    int64_t last_native_on_ms = 0, wait_since_ms = 0;
+    cp_maneuver_t last_native_man;
+    static char last_waze_man[256] = "";
+    memset(&last_native_man, 0, sizeof(last_native_man));
     (void)arg;
     while (!H.quit) {
+        int64_t now_ms;
         usleep(200 * 1000);
         H.tick++;
+        now_ms = waze_monotonic_ms();
         if (H.dryrun) {
             /* Stage A: observe only. No 0x5200, no KOMBI connection, no maneuver push. */
             waze_set_ctl(0);
@@ -497,13 +512,27 @@ static void* worker_main(void* arg) {
         }
         if (H.link_dead) {
             waze_set_ctl(0);
-            if (was_on == 2 && kombi_ready) {
+            if (was_on && kombi_ready && !bmw_yielded) {
                 cp_kombi_clear();
-                log_line("guidance cleared (Waze: link closed)");
-                was_on = 0;
-                last_sent_man[0] = '\0';
+                log_line(was_on == 2 ? "guidance cleared (Waze: link closed)" : "guidance cleared (link closed)");
             }
+            was_on = 0;
+            ever_native_on = 0;
+            last_was_arrival = 0;
+            in_native_gap = 0;
+            waiting_unknown = 0;
+            has_last_native_man = 0;
+            prev_native_want = 0;
+            last_waze_man[0] = '\0';
             continue;
+        }
+        if (H.last_rg_tick == 0) {
+            /* Fresh iAP2 Identify session reset. */
+            ever_native_on = 0;
+            last_was_arrival = 0;
+            in_native_gap = 0;
+            waiting_unknown = 0;
+            has_last_native_man = 0;
         }
         /* Send 0x5200 from worker_main once armed (after 0x10DA): link_send_message is thread-safe and waits
          * for thread_bt_read to receive the phone's iAP2 ACK (rc=0). Once ACKed (H.sent_5200=1) or streaming
@@ -531,21 +560,27 @@ static void* worker_main(void* arg) {
                 char ang[16];
                 if (cm.has_exit_angle) snprintf(ang, sizeof(ang), "%d", cm.exit_angle);
                 else                   snprintf(ang, sizeof(ang), "-");
-                snprintf(man, sizeof(man), "valid=%d dir=%d rbx=%d ang=%s arr=%d road='%s'", cm.valid,
-                         cm.direction, cm.roundabout_exit, ang, cm.arrival, cm.road);
+                snprintf(man, sizeof(man), "valid=%d idx=%d dir=%d rbx=%d ang=%s lanes=%d arr=%d road='%s'",
+                         cm.valid, cm.maneuver_index, cm.direction, cm.roundabout_exit, ang,
+                         cm.lane_count, cm.arrival, cm.road);
             }
             if (strcmp(man, last_man) != 0) {
                 strncpy(last_man, man, sizeof(last_man) - 1);
                 log_dbg("[t=%d] maneuver: %s dist='%s'", H.tick, man, cm.dist_text);
             }
         }
-        {   /* ALWAYS-ON per-app capability readout + Waze capture gate:
+        {   /* ALWAYS-ON per-app capability readout + Waze capture gate + 8s reroute grace + BMW nav yield:
              * sourceSupportsRG=NO (e.g. Waze) activates cphud-waze screen capture;
              * sourceSupportsRG=YES (Apple Maps / Google Maps) pauses it immediately (0% capture CPU). */
             static char last_src[160] = "";
             char nm[128]; int known = 0, sup = 0; char cur[160];
             int rg_fresh = (H.last_rg_tick != 0) && ((H.tick - H.last_rg_tick) <= 150);  /* 150*200ms = 30s */
-            int native_active = cp_bridge_guidance_on() && rg_fresh;
+            int raw_guid_on  = cp_bridge_guidance_on() && rg_fresh;
+            int raw_holding  = cp_bridge_guidance_holding() && rg_fresh;
+            int rs           = cp_bridge_route_state();
+            int native_gap   = 0;
+            int native_want  = 0;
+            int new_cp_route = 0;
             int waze_eligible;
 
             cp_bridge_source(nm, (int)sizeof(nm), &known, &sup);
@@ -557,27 +592,117 @@ static void* worker_main(void* arg) {
                         nm[0] ? nm : "?", sup ? "YES" : "NO");
             }
 
-            waze_eligible = (known && !sup && !native_active) ? 1 : 0;
+            if (raw_guid_on) {
+                ever_native_on = 1;
+                last_native_on_ms = now_ms;
+                last_was_arrival = (rs == 2 /* RS_ARRIVED */) ? 1 : 0;
+            } else if (ever_native_on && raw_holding && (!known || sup) && !last_was_arrival) {
+                /* RS_LOADING / RS_LOCATING mid-route (G30 1->0->3->0->1 pattern): refresh 8s grace window */
+                last_native_on_ms = now_ms;
+            }
+
+            if (!raw_guid_on && ever_native_on && rg_fresh && (!known || sup) && !last_was_arrival &&
+                (raw_holding || (now_ms - last_native_on_ms) < CP_GUIDANCE_GAP_MS)) {
+                native_gap = 1;
+            }
+            if (!raw_guid_on && !native_gap) {
+                if (in_native_gap && was_on == 1) {
+                    log_line("guidance grace window (8s) expired: route ended");
+                }
+                ever_native_on = 0;
+                last_was_arrival = 0;
+                in_native_gap = 0;
+                waiting_unknown = 0;
+                has_last_native_man = 0;
+            }
+
+            native_want  = raw_guid_on || native_gap;
+            new_cp_route = (native_want && !prev_native_want) ? 1 : 0;
+            prev_native_want = native_want;
+
+            if (!kombi_ready) {
+                waze_set_ctl(0);
+                continue;
+            }
+
+            /* Factory BMW navigation yield (`sloginfo -w`): step aside without sending 0xB006 cancel,
+             * and release Display 1 + DisplaySink so BMW's own HUD/cluster guidance runs undisturbed. */
+            if (cp_kombi_poll_bmw_nav(new_cp_route)) {
+                waze_set_ctl(0);
+                if (!bmw_yielded) {
+                    cp_kombi_yield();
+                    log_line("BMW factory navigation active: CarPlay HUD stepping aside");
+                    bmw_yielded = 1;
+                    was_on = 0;
+                    last_waze_man[0] = '\0';
+                }
+                continue;
+            } else if (bmw_yielded) {
+                log_line("BMW factory navigation ended: resuming CarPlay HUD");
+                bmw_yielded = 0;
+            }
+
+            {
+                int session_ready = H.tr_active && H.auth_done &&
+                                    (!cp_send5200_enabled() || H.sent_5200 || H.got_520x ||
+                                     H.start_5200_attempts >= 3);
+                int settle_done   = !cp_send5200_enabled() || H.got_520x ||
+                                    (H.tick - H.last_5200_tick) >= 5; /* 1.0 s for iAP2 nav to report sup=1 */
+                /* Enable Waze capture when iOS explicitly reports sourceSupportsRG=NO (known && !sup),
+                 * OR when CarPlay is authenticated and no sourceSupportsRG=YES app answered 0x5200
+                 * (covers Waze routes resumed from before the car/CarPlay was restarted, where iOS does
+                 * not emit a fresh 0x5201 until a new route is started). */
+                waze_eligible = (!native_want && !(known && sup) &&
+                                 ((known && !sup) || (session_ready && settle_done))) ? 1 : 0;
+            }
             waze_set_ctl(waze_eligible);
 
-            if (!kombi_ready) continue;
-
-            /* Priority 1: Native iAP2 Route Guidance (Apple Maps / Google Maps) always wins. */
-            if (native_active) {
-                cp_maneuver_t m;
-                cp_bridge_current(&m);
-                if (m.valid) {
-                    char mkey[256];
-                    long dm = (m.has_distance && m.distance_m >= 0 && m.distance_m <= 450) ? m.distance_m : -1L;
-                    snprintf(mkey, sizeof(mkey), "N|%d|%d|%d|%d|%d|%ld|%s|%s", m.direction, m.roundabout_exit,
-                             m.arrival, m.unit, m.valid, dm, m.road, m.dist_text);
-                    if (was_on != 1) log_fmt("guidance ON -> KOMBI: %s", cp_bridge_describe());
-                    if (strcmp(mkey, last_sent_man) != 0) {
+            /* Priority 1: Native iAP2 Route Guidance (Apple Maps / Google Maps / Yandex) always wins. */
+            if (native_want) {
+                if (raw_guid_on) {
+                    cp_maneuver_t m;
+                    cp_bridge_current(&m);
+                    if (m.valid) {
+                        waiting_unknown = 0;
+                        in_native_gap = 0;
+                        if (m.arrival) last_was_arrival = 1;
+                        if (was_on != 1) log_fmt("guidance ON -> KOMBI: %s", cp_bridge_describe());
                         cp_kombi_send(&m);
-                        strncpy(last_sent_man, mkey, sizeof(last_sent_man) - 1);
-                        last_sent_man[sizeof(last_sent_man) - 1] = '\0';
+                        last_native_man = m;
+                        has_last_native_man = 1;
+                        was_on = 1;
+                    } else {
+                        /* 0x5201 named a maneuver index before its 0x5202 arrived: hold current arrow
+                         * up to 8s (or wait 3s before first arrow) instead of flashing straight-ahead. */
+                        int64_t wait_cap = (was_on == 1) ? CP_UNKNOWN_SHOWN_WAIT_MS : CP_UNKNOWN_INIT_WAIT_MS;
+                        if (!waiting_unknown) {
+                            waiting_unknown = 1;
+                            wait_since_ms = now_ms;
+                        }
+                        if ((now_ms - wait_since_ms) < wait_cap) {
+                            if (was_on == 1 && has_last_native_man) {
+                                cp_kombi_send(&last_native_man);
+                            }
+                        } else {
+                            cp_bridge_fallback_current(&m);
+                            if (m.valid) {
+                                if (was_on != 1) log_fmt("guidance ON (0x5202 timeout fallback) -> KOMBI: %s", cp_bridge_describe());
+                                cp_kombi_send(&m);
+                                last_native_man = m;
+                                has_last_native_man = 1;
+                                was_on = 1;
+                            }
+                        }
                     }
-                    was_on = 1;
+                } else {
+                    /* Inside 8s reroute / Loading / Locating gap: hold last shown maneuver seamlessly. */
+                    if (!in_native_gap) {
+                        in_native_gap = 1;
+                        log_dbg("guidance gap (route_state=%d): holding HUD maneuver", rs);
+                    }
+                    if (was_on == 1 && has_last_native_man) {
+                        cp_kombi_send(&last_native_man);
+                    }
                 }
             } else if (waze_eligible) {
                 /* Priority 2: Waze screen-capture fallback via standalone cphud-waze daemon. */
@@ -591,17 +716,19 @@ static void* worker_main(void* arg) {
                         log_fmt("guidance ON (Waze capture) -> KOMBI: dir=%d dist='%s' road='%s'",
                                 wm.direction, wm.dist_text, wm.road);
                     }
-                    if (strcmp(mkey, last_sent_man) != 0) {
+                    if (strcmp(mkey, last_waze_man) != 0) {
                         cp_kombi_send(&wm);
-                        strncpy(last_sent_man, mkey, sizeof(last_sent_man) - 1);
-                        last_sent_man[sizeof(last_sent_man) - 1] = '\0';
+                        strncpy(last_waze_man, mkey, sizeof(last_waze_man) - 1);
+                        last_waze_man[sizeof(last_waze_man) - 1] = '\0';
+                    } else {
+                        cp_kombi_send(&wm); /* 1 Hz heartbeat to cphud-hg */
                     }
                     was_on = 2;
                 } else if (was_on) {
                     cp_kombi_clear();
                     log_line(was_on == 2 ? "guidance cleared (Waze)" : "guidance cleared");
                     was_on = 0;
-                    last_sent_man[0] = '\0';
+                    last_waze_man[0] = '\0';
                 }
             } else if (was_on) {
                 cp_kombi_clear();
@@ -609,12 +736,15 @@ static void* worker_main(void* arg) {
                 else             log_line(rg_fresh ? "guidance cleared"
                                                    : "guidance cleared (no RG update for 30s: nav app closed)");
                 was_on = 0;
-                last_sent_man[0] = '\0';
+                last_waze_man[0] = '\0';
             }
         }
     }
     waze_set_ctl(0);
-    if (kombi_ready) { cp_kombi_clear(); cp_kombi_close(); }
+    if (kombi_ready) {
+        if (!bmw_yielded) cp_kombi_clear();
+        cp_kombi_close();
+    }
     return 0;
 }
 

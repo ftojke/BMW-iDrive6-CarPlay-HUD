@@ -14,6 +14,7 @@
 #include "cp_bridge.h"
 #include "../src/kombi_defs.hpp"
 #include "../src/hg_ipc.h"
+#include "../src/bmw_route_watch.hpp"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,26 +55,218 @@ std::string  g_lastRoad;
 std::string  g_lastDist;
 int          g_lastDir = -1;
 int          g_lastUnit = -1;
+KombiLanes   g_lastLanes;
+int64_t      g_lastPosFeedMs = 0;
 uint32_t     g_hgSeq = 0;
 bool         g_delegatedToHg = false;
 
-void publishHgState(const cp_maneuver_t* m, bool active) {
+// Same-maneuver stabilization (prevents HUD/cluster redraws on current_road updates or 1-tick arrow/lane blips)
+bool         g_stabActive = false;
+int          g_stabManIdx = -1;
+int          g_stabDir    = -1;
+int          g_stabExit   = 0;
+int          g_stabHasAng = 0;
+int          g_stabAng    = 0;
+std::string  g_stabRoad;
+KombiLanes   g_stabLanes;
+int64_t      g_lastManChangeMs  = 0;
+int64_t      g_lastLaneChangeMs = 0;
+bool         g_candManValid  = false;
+int          g_candDir       = -1;
+std::string  g_candRoad;
+int          g_candManTicks  = 0;
+bool         g_candLaneValid = false;
+KombiLanes   g_candLanes;
+int          g_candLaneTicks = 0;
+bool         g_lanesGone     = false;
+int64_t      g_lanesGoneMs   = 0;
+
+// Dedup for /dev/shmem/cphud_hg.state writes (writes immediately on any change, else 1 Hz heartbeat)
+bool          g_hasLastHg = false;
+uint16_t      g_lastHgMode = CP_HG_ACTIVE_NONE;
+cp_maneuver_t g_lastHgMan;
+int64_t       g_lastHgWriteMs = 0;
+
+#ifndef _WIN32
+cp::BmwSlogReader g_bmwSlog;
+#endif
+
+int64_t kombiMonoMs() {
+#ifdef _WIN32
+    return 0;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+#endif
+}
+
+// cp_maneuver_t -> the KombiLanes the graph builder expects.
+KombiLanes toLanes(const cp_maneuver_t* m) {
+    KombiLanes l;
+    for (int i = 0; i < m->lane_count && i < 8; ++i)
+        l.push_back(KombiLane(m->lane_kind[i], m->lane_arrow[i]));
+    return l;
+}
+
+void resetStabilizer() {
+    g_stabActive       = false;
+    g_stabManIdx       = -1;
+    g_stabDir          = -1;
+    g_stabExit         = 0;
+    g_stabHasAng       = 0;
+    g_stabAng          = 0;
+    g_stabRoad.clear();
+    g_stabLanes.clear();
+    g_lastManChangeMs  = 0;
+    g_lastLaneChangeMs = 0;
+    g_candManValid     = false;
+    g_candManTicks     = 0;
+    g_candRoad.clear();
+    g_candLaneValid    = false;
+    g_candLanes.clear();
+    g_candLaneTicks    = 0;
+    g_lanesGone        = false;
+    g_lanesGoneMs      = 0;
+}
+
+void stabilizeManeuver(const cp_maneuver_t& in, cp_maneuver_t& out, int64_t now_ms) {
+    out = in;
+    KombiLanes inLanes = toLanes(&in);
+
+    if (!g_stabActive || in.maneuver_index < 0 || in.maneuver_index != g_stabManIdx) {
+        g_stabActive       = (in.maneuver_index >= 0);
+        g_stabManIdx       = in.maneuver_index;
+        g_stabDir          = in.direction;
+        g_stabExit         = in.roundabout_exit;
+        g_stabHasAng       = in.has_exit_angle;
+        g_stabAng          = in.exit_angle;
+        g_stabRoad         = std::string(in.road);
+        g_stabLanes        = inLanes;
+        g_lastManChangeMs  = now_ms;
+        g_lastLaneChangeMs = now_ms;
+        g_candManValid     = false;
+        g_candLaneValid    = false;
+        g_lanesGone        = false;
+        return;
+    }
+
+    // Same maneuver index: do not redraw the maneuver block solely because 0x5201 current_road changed,
+    // or because after_road changed spelling within 4 s of the maneuver start.
+    std::string wantRoad = (in.road_is_fallback && !g_stabRoad.empty())
+                               ? g_stabRoad
+                               : std::string(in.road);
+    if (in.direction == g_stabDir && wantRoad != g_stabRoad && (now_ms - g_lastManChangeMs) < 4000) {
+        wantRoad = g_stabRoad;
+    }
+
+    if (in.direction != g_stabDir || wantRoad != g_stabRoad) {
+        if (g_candManValid && g_candDir == in.direction && g_candRoad == wantRoad) {
+            if (++g_candManTicks >= 2) {
+                g_stabDir         = in.direction;
+                g_stabExit        = in.roundabout_exit;
+                g_stabHasAng      = in.has_exit_angle;
+                g_stabAng         = in.exit_angle;
+                g_stabRoad        = wantRoad;
+                g_lastManChangeMs = now_ms;
+                g_candManValid    = false;
+            }
+        } else {
+            g_candManValid = true;
+            g_candDir      = in.direction;
+            g_candRoad     = wantRoad;
+            g_candManTicks = 1;
+        }
+    } else {
+        g_candManValid = false;
+    }
+
+    // Lane row anti-flap on the same maneuver:
+    //   - First appearance (empty -> non-empty): show immediately (e.g. entering <= 800 m gate).
+    //   - Brief dropout (non-empty -> empty): hold for 2.5 s before removing.
+    //   - Layout change (non-empty -> different non-empty): require 2 steady ticks and >= 2.5 s spacing.
+    if (inLanes.empty()) {
+        g_candLaneValid = false;
+        if (!g_stabLanes.empty()) {
+            if (!g_lanesGone) {
+                g_lanesGone   = true;
+                g_lanesGoneMs = now_ms;
+            } else if ((now_ms - g_lanesGoneMs) >= 2500) {
+                g_stabLanes.clear();
+                g_lastLaneChangeMs = now_ms;
+            }
+        }
+    } else {
+        g_lanesGone = false;
+        if (g_stabLanes.empty()) {
+            g_stabLanes        = inLanes;
+            g_lastLaneChangeMs = now_ms;
+            g_candLaneValid    = false;
+        } else if (inLanes == g_stabLanes) {
+            g_candLaneValid = false;
+        } else {
+            if (g_candLaneValid && g_candLanes == inLanes) {
+                ++g_candLaneTicks;
+                if (g_candLaneTicks >= 2 && (now_ms - g_lastLaneChangeMs) >= 2500) {
+                    g_stabLanes        = inLanes;
+                    g_lastLaneChangeMs = now_ms;
+                    g_candLaneValid    = false;
+                }
+            } else {
+                g_candLaneValid = true;
+                g_candLanes     = inLanes;
+                g_candLaneTicks = 1;
+            }
+        }
+    }
+
+    out.direction       = g_stabDir;
+    out.roundabout_exit = g_stabExit;
+    out.has_exit_angle  = g_stabHasAng;
+    out.exit_angle      = g_stabAng;
+    memset(out.road, 0, sizeof(out.road));
+    strncpy(out.road, g_stabRoad.c_str(), sizeof(out.road) - 1);
+    out.lane_count = (int)(g_stabLanes.size() <= 8 ? g_stabLanes.size() : 8);
+    memset(out.lane_kind,  0, sizeof(out.lane_kind));
+    memset(out.lane_arrow, 0, sizeof(out.lane_arrow));
+    for (int i = 0; i < out.lane_count; ++i) {
+        out.lane_kind[i]  = g_stabLanes[(size_t)i].kind;
+        out.lane_arrow[i] = g_stabLanes[(size_t)i].arrow;
+    }
+}
+
+bool samePublishedMan(const cp_maneuver_t& a, const cp_maneuver_t& b) {
+    if (a.direction != b.direction || a.roundabout_exit != b.roundabout_exit ||
+        a.has_exit_angle != b.has_exit_angle || a.exit_angle != b.exit_angle ||
+        a.arrival != b.arrival || a.unit != b.unit ||
+        a.has_distance != b.has_distance || a.distance_m != b.distance_m ||
+        a.lane_count != b.lane_count) {
+        return false;
+    }
+    for (int i = 0; i < a.lane_count && i < 8; ++i) {
+        if (a.lane_kind[i] != b.lane_kind[i] || a.lane_arrow[i] != b.lane_arrow[i]) return false;
+    }
+    return strcmp(a.dist_text, b.dist_text) == 0 && strcmp(a.road, b.road) == 0;
+}
+
+void publishHgState(const cp_maneuver_t* m, uint16_t active_mode, int64_t now_ms) {
+    if (g_hasLastHg && g_lastHgMode == active_mode) {
+        if (active_mode != CP_HG_ACTIVE_GUIDING) return;
+        if (m && samePublishedMan(*m, g_lastHgMan) && (now_ms - g_lastHgWriteMs) < 1000) return;
+    }
     cp_hg_state_t st;
     memset(&st, 0, sizeof(st));
     uint32_t seq = ++g_hgSeq;
     if (seq == 0) seq = ++g_hgSeq;
     st.magic     = CP_HG_STATE_MAGIC;
     st.version   = CP_HG_STATE_VERSION;
-    st.active    = active ? 1u : 0u;
+    st.active    = active_mode;
     st.seq_begin = seq;
+    st.ts_ms     = now_ms;
 #ifndef _WIN32
     st.owner_pid = (int32_t)getpid();
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-        st.ts_ms = (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
-    }
 #endif
-    if (active && m && m->valid) {
+    if (active_mode == CP_HG_ACTIVE_GUIDING && m && m->valid) {
         st.direction       = m->direction;
         st.roundabout_exit = m->roundabout_exit;
         st.has_exit_angle  = m->has_exit_angle;
@@ -89,6 +282,9 @@ void publishHgState(const cp_maneuver_t* m, bool active) {
         }
         strncpy(st.dist_text, m->dist_text, sizeof(st.dist_text) - 1);
         strncpy(st.road, m->road, sizeof(st.road) - 1);
+        g_lastHgMan = *m;
+    } else {
+        memset(&g_lastHgMan, 0, sizeof(g_lastHgMan));
     }
     st.seq_end = seq;
 #ifndef _WIN32
@@ -99,6 +295,9 @@ void publishHgState(const cp_maneuver_t* m, bool active) {
         close(fd);
     }
 #endif
+    g_hasLastHg     = true;
+    g_lastHgMode    = active_mode;
+    g_lastHgWriteMs = now_ms;
 }
 
 bool isHgSidecarReady() {
@@ -120,12 +319,28 @@ bool isHgSidecarReady() {
 #endif
 }
 
-// cp_maneuver_t -> the KombiLanes the graph builder expects.
-KombiLanes toLanes(const cp_maneuver_t* m) {
-    KombiLanes l;
-    for (int i = 0; i < m->lane_count && i < 8; ++i)
-        l.push_back(KombiLane(m->lane_kind[i], m->lane_arrow[i]));
-    return l;
+void resetDirectKombiTracking() {
+    g_shown         = false;
+    g_inplaceOk     = true;
+    g_lastDir       = -1;
+    g_lastUnit      = -1;
+    g_lastPosFeedMs = 0;
+    g_lastRoad.clear();
+    g_lastDist.clear();
+    g_lastLanes.clear();
+}
+
+void feedLanePositionIfDue(const cp_maneuver_t& m, int64_t now_ms, bool force) {
+    if (!g_client || !g_graph || g_lastLanes.empty()) return;
+    if (!force && (now_ms - g_lastPosFeedMs) < 1000) return;
+    double pos = 0.0;
+    if (!g_graph->feedPosition(m.has_distance != 0 && m.distance_m >= 0, (double)m.distance_m, pos)) return;
+    std::vector<Frame> pf;
+    if (!g_graph->position(pos, pf) || pf.empty()) return;
+    std::string detail;
+    if (g_client->send(pf, &detail) == KombiClient::kOk) {
+        g_lastPosFeedMs = now_ms;
+    }
 }
 } // namespace
 
@@ -135,13 +350,37 @@ extern "C" int cp_kombi_open(void) {
     g_host = host ? host : "160.48.199.96";
     g_graph  = new Graph(0xC8, 255);
     g_client = new KombiClient(g_host, g_port);
+#ifndef _WIN32
+    g_bmwSlog.init(cp_kombi_log, 2000);
+#endif
     cp_kombi_log("kombi: client created");
     return 1;
 }
 
-extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
-    if (!g_client || !g_graph || !m || !m->valid) return;
-    publishHgState(m, true);
+extern "C" int cp_kombi_poll_bmw_nav(int new_carplay_route_started) {
+#ifdef _WIN32
+    (void)new_carplay_route_started;
+    return 0;
+#else
+    int64_t now_ms = kombiMonoMs();
+    g_bmwSlog.poll(now_ms);
+    if (g_bmwSlog.active() && new_carplay_route_started) {
+        g_bmwSlog.release();
+        cp_kombi_log("kombi: BMW-route yield released (new CarPlay route started)");
+        return 0;
+    }
+    return g_bmwSlog.active() ? 1 : 0;
+#endif
+}
+
+extern "C" void cp_kombi_send(const cp_maneuver_t* raw_m) {
+    if (!g_client || !g_graph || !raw_m || !raw_m->valid) return;
+    int64_t now_ms = kombiMonoMs();
+    cp_maneuver_t eff;
+    stabilizeManeuver(*raw_m, eff, now_ms);
+    const cp_maneuver_t* m = &eff;
+
+    publishHgState(m, CP_HG_ACTIVE_GUIDING, now_ms);
     if (isHgSidecarReady()) {
         if (!g_delegatedToHg) {
             cp_kombi_log("kombi: delegating output to cphud-hg sidecar");
@@ -149,12 +388,7 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
         }
         if (g_shown) {
             g_client->close();
-            g_shown     = false;
-            g_inplaceOk = true;
-            g_lastDir   = -1;
-            g_lastUnit  = -1;
-            g_lastRoad.clear();
-            g_lastDist.clear();
+            resetDirectKombiTracking();
         }
         return;
     }
@@ -185,26 +419,30 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
     std::vector<Frame> frames;
     KombiLanes lanes = toLanes(m);
     const KombiLanes* lp = lanes.empty() ? 0 : &lanes;
-    bool sameManeuver = (m->direction == g_lastDir && g_lastRoad == road);
+    bool sameManeuver = (m->direction == g_lastDir && g_lastRoad == road && lanes == g_lastLanes);
     std::string detail;
 
     if (g_shown && sameManeuver) {
-        if (dist == g_lastDist && unit == g_lastUnit) return;
-        if (!g_graph->distance(dist, unit, frames)) return;
-        if (g_client->send(frames, &detail) == KombiClient::kOk) {
-            g_lastDist = dist;
-            g_lastUnit = unit;
+        if (dist != g_lastDist || unit != g_lastUnit) {
+            if (!g_graph->distance(dist, unit, frames)) return;
+            if (g_client->send(frames, &detail) == KombiClient::kOk) {
+                g_lastDist = dist;
+                g_lastUnit = unit;
+            }
         }
+        feedLanePositionIfDue(*m, now_ms, false);
         return;
     }
 
     if (g_shown && g_inplaceOk && g_graph->maneuver(m->direction, road, dist, unit, frames, lp)) {
         KombiClient::Result r = g_client->send(frames, &detail);
         if (r == KombiClient::kOk) {
-            g_lastDir  = m->direction;
-            g_lastRoad = road;
-            g_lastDist = dist;
-            g_lastUnit = unit;
+            g_lastDir   = m->direction;
+            g_lastRoad  = road;
+            g_lastDist  = dist;
+            g_lastUnit  = unit;
+            g_lastLanes = lanes;
+            feedLanePositionIfDue(*m, now_ms, true);
             return;
         }
         if (r == KombiClient::kRejected) {
@@ -217,30 +455,48 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
 
     if (!g_graph->start(m->direction, road, dist, unit, frames, lp)) return;
     if (g_client->send(frames, &detail) == KombiClient::kOk) {
-        g_shown    = true;
-        g_lastDir  = m->direction;
-        g_lastRoad = road;
-        g_lastDist = dist;
-        g_lastUnit = unit;
+        g_shown     = true;
+        g_lastDir   = m->direction;
+        g_lastRoad  = road;
+        g_lastDist  = dist;
+        g_lastUnit  = unit;
+        g_lastLanes = lanes;
+        feedLanePositionIfDue(*m, now_ms, true);
     }
 }
 
+extern "C" void cp_kombi_yield(void) {
+    int64_t now_ms = kombiMonoMs();
+    resetStabilizer();
+    publishHgState(0, CP_HG_ACTIVE_YIELD, now_ms);
+    g_delegatedToHg = false;
+    if (g_client) {
+        // Close TCP socket WITHOUT sending 0xB006 cancel: BMW's factory navigation owns handle 0xC8 now.
+        g_client->close();
+    }
+    resetDirectKombiTracking();
+}
+
 extern "C" void cp_kombi_clear(void) {
-    publishHgState(0, false);
+    int64_t now_ms = kombiMonoMs();
+    resetStabilizer();
+    publishHgState(0, CP_HG_ACTIVE_NONE, now_ms);
     g_delegatedToHg = false;
     if (!g_client || !g_graph || !g_shown) return;
     g_client->cancel(*g_graph);
-    g_shown     = false;
-    g_inplaceOk = true;
-    g_lastDir   = -1;
-    g_lastUnit  = -1;
-    g_lastRoad.clear();
-    g_lastDist.clear();
+    resetDirectKombiTracking();
     cp_kombi_log("kombi: cleared");
 }
 
 extern "C" void cp_kombi_close(void) {
-    publishHgState(0, false);
+    int64_t now_ms = kombiMonoMs();
+    resetStabilizer();
+    if (g_lastHgMode != CP_HG_ACTIVE_YIELD) {
+        publishHgState(0, CP_HG_ACTIVE_NONE, now_ms);
+    }
+#ifndef _WIN32
+    g_bmwSlog.stop();
+#endif
     delete g_client; g_client = 0;
     delete g_graph;  g_graph = 0;
 }
@@ -250,6 +506,10 @@ extern "C" void cp_kombi_close(void) {
 extern "C" int cp_kombi_open(void) {
     cp_kombi_log("kombi(stub): open");
     return 1;
+}
+extern "C" int cp_kombi_poll_bmw_nav(int new_carplay_route_started) {
+    (void)new_carplay_route_started;
+    return 0;
 }
 extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
     char buf[256];
@@ -263,6 +523,7 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* m) {
              road.c_str(), m->lane_count);
     cp_kombi_log(buf);
 }
+extern "C" void cp_kombi_yield(void) { cp_kombi_log("kombi(stub): yield"); }
 extern "C" void cp_kombi_clear(void) { cp_kombi_log("kombi(stub): clear"); }
 extern "C" void cp_kombi_close(void) { cp_kombi_log("kombi(stub): close"); }
 #endif

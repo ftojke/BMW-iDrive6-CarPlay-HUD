@@ -364,6 +364,24 @@ static void testTrackerStability() {
     CHECK(tr.update(none, 4000).valid);
     CHECK(tr.update(none, 6100).valid);
     CHECK(!tr.update(none, 6200).valid);
+
+    // Bogus >150 m -> 0 m drop (e.g. 2.5 km -> 0 m -> 2.4 km) and low-score street overwrite guard
+    tr.reset();
+    ParsedBanner far_man;
+    far_man.valid = true; far_man.direction = DIR_LEFT; far_man.unit = U_KM;
+    far_man.dist_text = "2.5"; far_man.distance_m = 2500;
+    far_man.road = "Jurija Gagarina"; far_man.street_score = 0.83f;
+    tr.update(far_man, 10000);
+    CHECK_EQ(tr.update(far_man, 10200).distance_m, 2500);
+
+    ParsedBanner zero_glitch = far_man;
+    zero_glitch.unit = U_M; zero_glitch.dist_text = "0"; zero_glitch.distance_m = 0;
+    zero_glitch.road = "urija Gagarina j"; zero_glitch.street_score = 0.69f;
+    const ParsedBanner& kept = tr.update(zero_glitch, 12200);
+    CHECK_EQ(kept.distance_m, 2500);
+    CHECK_STR(kept.dist_text, "2.5");
+    CHECK_EQ(kept.unit, U_KM);
+    CHECK_STR(kept.road, "Jurija Gagarina");
 }
 
 static void testBlankFramesRejected() {

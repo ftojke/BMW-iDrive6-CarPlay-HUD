@@ -656,6 +656,7 @@ int main(int argc, char** argv) {
     std::string last_sig;
     bool was_enabled = false;
     bool was_valid = false;
+    int idle_misses = 0;
 
     while (!g_quit) {
         int enabled = force ? 1 : read_ctl_enabled(CP_WAZE_CTL_PATH);
@@ -672,6 +673,7 @@ int main(int argc, char** argv) {
                 was_valid = false;
                 last_sig.clear();
                 was_enabled = false;
+                idle_misses = 0;
             }
             usleep(1000 * 1000); // 1 Hz idle sleep: 0% capture CPU
             continue;
@@ -680,6 +682,7 @@ int main(int argc, char** argv) {
         if (!was_enabled) {
             log_msg(log_path, "cphud-waze: active (ctl=1)");
             was_enabled = true;
+            idle_misses = 0;
         }
 
         if (!grabber.open(disp_idx, log_path)) {
@@ -732,8 +735,15 @@ int main(int argc, char** argv) {
             was_valid = cur.valid;
         }
 
+        if (obs.valid || cur.valid) {
+            idle_misses = 0;
+        } else if (idle_misses < 100) {
+            ++idle_misses;
+        }
+
+        int64_t target_period = (idle_misses >= 15) ? 1000 : period_ms;
         int64_t elapsed = monotonic_ms() - t0;
-        int64_t sleep_ms = period_ms - elapsed;
+        int64_t sleep_ms = target_period - elapsed;
         if (sleep_ms < 50) sleep_ms = 50;
         usleep((useconds_t)(sleep_ms * 1000));
     }

@@ -16,8 +16,8 @@
 //   0x5204 RouteGuidanceLaneGuidanceInformation phone -> HU
 //
 // Field IDs below are from Apple's accessoryd enums as recovered by luka-dev/mib2q-carplay-rgi
-// (docs/cluster-and-rgi/IAP2_ROUTE_GUIDANCE_TLVS.md) and woshiwangshuang/DiPlay-Lynk. The 0x5204 lane
-// layout is best-effort and marked for on-car confirmation (project phase P0/P4).
+// (docs/cluster-and-rgi/IAP2_ROUTE_GUIDANCE_TLVS.md), woshiwangshuang/DiPlay-Lynk, and car-verified
+// NBT Evo ID6 captures (0x5201, 0x5202, and 0x5204 LaneGuidanceInformation).
 #ifndef CP_IAP2_RGI_HPP
 #define CP_IAP2_RGI_HPP
 
@@ -70,8 +70,19 @@ const uint16_t RGM_DRIVING_SIDE      = 0x0008; // u8 0 RHT, 1 LHT
 const uint16_t RGM_JUNCTION_TYPE     = 0x0009; // u8 0 intersection, 1 roundabout
 const uint16_t RGM_JUNCTION_ANGLE    = 0x000A; // i16 array
 const uint16_t RGM_EXIT_ANGLE        = 0x000B; // i16
-const uint16_t RGM_LINKED_LANE       = 0x000C; // group
-const uint16_t RGM_EXIT_INFO         = 0x000D; // group
+const uint16_t RGM_LINKED_LANE       = 0x000C; // u16 linked lane guidance index
+const uint16_t RGM_EXIT_INFO         = 0x000D; // utf8 / group
+
+// ---- 0x5204 RouteGuidanceLaneGuidanceInformation field IDs -----------------------------------------
+const uint16_t RGL_INDEX             = 0x0001; // u16 LaneGuidanceIndex
+const uint16_t RGL_LANE_INFORMATIONS = 0x0002; // repeated group (one per lane, or packed sub-TLVs)
+const uint16_t RGL_DESCRIPTION       = 0x0003; // utf8 LaneGuidanceDescription
+
+// Sub-TLV IDs inside RGL_LANE_INFORMATIONS (0x5204 / 0x0002):
+const uint16_t RGLI_POSITION         = 0x0000; // u16 lane position (0..N-1, left to right)
+const uint16_t RGLI_STATUS           = 0x0001; // u8: 0 not good, 1 good, 2 preferred
+const uint16_t RGLI_ANGLES           = 0x0002; // s16[] (or repeated s16) signed degrees, + = right
+const uint16_t RGLI_HIGHLIGHT        = 0x0003; // s16 highlighted angle, +/-1000 = none
 
 // RouteGuidanceState (0x5201 / 0x0001) values.
 enum RouteState {

@@ -22,7 +22,7 @@ TEST_BINS = $(addprefix $(BUILD)/,$(TESTS))
 
 HEADERS = $(SRC)/iap2_rgi.hpp $(SRC)/kombi_defs.hpp $(SRC)/cp_maneuver_map.hpp $(SRC)/cp_rgi_state.hpp \
           $(SRC)/waze_banner.hpp $(SRC)/waze_font_data.hpp $(SRC)/hg_ipc.h $(SRC)/hg_kombi.hpp $(SRC)/hg_render.hpp \
-          hook/ident_patch.h hook/cp_bridge.h
+          $(SRC)/bmw_route_watch.hpp hook/ident_patch.h hook/cp_bridge.h
 
 .PHONY: all test clean qnx
 

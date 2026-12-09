@@ -27,13 +27,17 @@ extern "C" {
 #define CP_HG_STATE_MAGIC      0x43504847u /* "CPHG" */
 #define CP_HG_STATE_VERSION    1u
 
+#define CP_HG_ACTIVE_NONE      0u /* guidance cleared (send 0xB006 cancel + release PiP) */
+#define CP_HG_ACTIVE_GUIDING   1u /* active CarPlay/Waze maneuver */
+#define CP_HG_ACTIVE_YIELD     2u /* BMW factory nav active: release Display 1 + 0xB009 WITHOUT 0xB006 cancel */
+
 /* Fixed-size seqlock-framed maneuver snapshot written in place (pwrite @ 0) by cp_kombi.cpp
  * and read by cphud-hg. QNX /dev/shmem does not support rename() (ENOSYS), so matching odd/even-free
  * nonzero seq_begin == seq_end guards against torn reads without blocking either process. */
 typedef struct {
     uint32_t magic;           /* CP_HG_STATE_MAGIC */
     uint16_t version;         /* CP_HG_STATE_VERSION */
-    uint16_t active;          /* 1 = active guidance maneuver, 0 = guidance cleared */
+    uint16_t active;          /* CP_HG_ACTIVE_NONE / CP_HG_ACTIVE_GUIDING / CP_HG_ACTIVE_YIELD */
     uint32_t seq_begin;       /* increments on each write; valid snapshot requires seq_begin == seq_end != 0 */
     int32_t  owner_pid;       /* mm-ipod PID; cphud-hg auto-clears if owner_pid disappears */
     int64_t  ts_ms;           /* CLOCK_MONOTONIC milliseconds when written */

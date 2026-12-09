@@ -194,6 +194,8 @@ inline void appendCommit(uint32_t handle, std::vector<nbt::kombinav::Frame>& out
 // Patches a Graph::start() or Graph::maneuver() frame list for GS 2 <-> GS 3 operation:
 //   - Attaches kPipResourceId (0x02000000) to maneuver 0's 0x07 GuidingData (when attach_pip=true)
 //   - Sets maneuver 0's 0x22 thr[2] (GS 3 entry threshold) to hg_threshold_m (when attach_pip=true)
+//   - Widens maneuver 0's 0x1B LaneGuidingData section span to cover [3952.0, 3952.0 + 1600.0] so
+//     HmiAggrNaviLaneGuiding keeps the lane row lit across the full [0, 800..1500 m] GS 2/GS 3 range
 //   - Updates all non-zero 0x11 route positions and 0x21 d47 GuidanceState positions to route_pos_m
 inline void patchGraphForHg(const nbt::kombinav::Graph& g,
                             std::vector<nbt::kombinav::Frame>& frames,
@@ -209,6 +211,13 @@ inline void patchGraphForHg(const nbt::kombinav::Graph& g,
         } else if (f.method == 0x000A && f.body.size() == 59 && f.body[8] == 34 &&
                    nbt::kombinav::modelIndex(f.body) == 0) {
             nbt::kombinav::putF64(f.body, 38, attach_pip ? hg_threshold_m : 180.0);
+        } else if (f.method == 0x0010 && f.body.size() >= 42 && f.body[8] == 0x1B) {
+            size_t tail = f.body.size() - 25;
+            double d2_hg = (double)kMaxGs2DistanceM + 100.0;
+            double d0_hg = kTemplateM0PosM + d2_hg;
+            nbt::kombinav::putF64(f.body, tail + 0,  d0_hg);
+            nbt::kombinav::putF64(f.body, tail + 8,  d0_hg);
+            nbt::kombinav::putF64(f.body, tail + 16, d2_hg);
         } else if (f.method == 0x0009 && f.body.size() >= 30 && f.body[8] == 17) {
             if (nbt::kombinav::getF64(&f.body[22]) > 0.0) {
                 nbt::kombinav::putF64(f.body, 22, route_pos_m);
@@ -220,8 +229,66 @@ inline void patchGraphForHg(const nbt::kombinav::Graph& g,
         }
     }
     if (append_pos_tail) {
+        // Insert 0x11 route_pos_m BEFORE the 0x0004 commit inside maneuver() so KOMBI never commits
+        // a new street name against the previous maneuver's (<220m GS 3) route position, and also
+        // append position + state + commit at the tail.
+        std::vector<nbt::kombinav::Frame> pre_pos;
+        if (g.position(route_pos_m, pre_pos) && !pre_pos.empty()) {
+            for (size_t i = frames.size(); i-- > 0;) {
+                if (frames[i].method == 0x0004) {
+                    frames.insert(frames.begin() + (ptrdiff_t)i, pre_pos.begin(), pre_pos.end());
+                    break;
+                }
+            }
+        }
         appendPositionAndState(g, route_pos_m, frames);
+        appendCommit(g.handle(), frames);
     }
+}
+
+// Surgical GS 2 <-> GS 3 toggle on the same maneuver without touching TextResource or ManeuverList:
+//   0x07 (kPipResourceId or kNoResourceId) -> 0x22 (thr[2]) -> 0x11 (pos_m) -> 0x21 -> 0x1D (dist) -> 0x0004.
+inline bool buildPipToggleUpdateFrames(const nbt::kombinav::Graph& g,
+                                       bool attach_pip,
+                                       double hg_threshold_m,
+                                       const std::string& dist,
+                                       int unit,
+                                       double route_pos_m,
+                                       std::vector<nbt::kombinav::Frame>& out) {
+    out.clear();
+    bool got_07 = false, got_22 = false;
+    for (size_t i = 0; i < nbt::kombinav::tmpl::phase_b_count; ++i) {
+        const nbt::kombinav::tmpl::Frame& t = nbt::kombinav::tmpl::phase_b[i];
+        if (!got_07 && t.method == 0x000B && t.len == 71 && t.body[8] == 7) {
+            nbt::kombinav::Frame f;
+            f.method = 0x000B;
+            f.body.assign(t.body, t.body + t.len);
+            nbt::kombinav::putU32(f.body, 0, g.handle());
+            if (nbt::kombinav::modelIndex(f.body) == 0) {
+                nbt::kombinav::putU32(f.body, 35, attach_pip ? kPipResourceId : kNoResourceId);
+                out.push_back(f);
+                got_07 = true;
+            }
+        } else if (!got_22 && t.method == 0x000A && t.len == 59 && t.body[8] == 34) {
+            nbt::kombinav::Frame f;
+            f.method = 0x000A;
+            f.body.assign(t.body, t.body + t.len);
+            nbt::kombinav::putU32(f.body, 0, g.handle());
+            if (nbt::kombinav::modelIndex(f.body) == 0) {
+                nbt::kombinav::putF64(f.body, 38, attach_pip ? hg_threshold_m : 180.0);
+                out.push_back(f);
+                got_22 = true;
+            }
+        }
+        if (got_07 && got_22) break;
+    }
+    if (!got_07) return false;
+    std::vector<nbt::kombinav::Frame> df;
+    if (!g.distance(dist, unit, df) || df.empty()) return false;
+    appendPositionAndState(g, route_pos_m, out);
+    out.insert(out.end(), df.begin(), df.end());
+    appendCommit(g.handle(), out);
+    return true;
 }
 
 // Builds a complete G30 distance + route-position update sequence:

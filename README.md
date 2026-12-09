@@ -1,44 +1,43 @@
-# BMW iDrive 6 (NBT Evo) - Native Apple CarPlay HUD & Cluster Turn-by-Turn
+# BMW iDrive 6 (NBT Evo) - Apple CarPlay HUD and Cluster Navigation
 
-Native **Apple CarPlay** turn-by-turn navigation (**Apple Maps**, **Google Maps**, **Yandex Navi**, and **Waze**) on the **Head-Up Display (HUD)** and **digital instrument cluster (KOMBI)** for BMW **NBT Evo ID6** head units.
+**Version:** `v0.9.0-beta`
 
-Arrows, roundabouts, distance, and street names appear automatically on the HUD and cluster whenever a CarPlay route is active, and clear as soon as the route ends.
+This software shows Apple CarPlay navigation on the Head-Up Display (HUD) or digital instrument cluster (KOMBI) in BMW NBT Evo ID6 cars.
+
+When you start a CarPlay route, the HUD or cluster shows arrows, roundabouts, lanes, distance, and street names. When the route ends, the HUD or cluster clears automatically.
 
 ---
 
-## What's New
+## Features
 
-- **Turn Countdown Progress Bar & High-Guidance View (`cphud-hg`)** - Within `<= 220 m` of an upcoming maneuver, the HUD automatically switches from the compact arrow to BMW's native High-Guidance view (`GS 3`), showing a cleaner perspective lane graphic, crisp anti-aliased arrows (turns, highway exits, forks, U-turns, and roundabouts with exit numbers), and a live BMW-amber countdown progress bar draining smoothly to `0 m`.
-  - Works across **all** supported apps (**Apple Maps**, **Google Maps**, **Yandex Navi**, and **Waze**).
-  - Pure black background renders 100% transparent on the windshield.
-  - Stays completely idle (`0%` CPU) when no route is active, and falls back automatically to standard HUD arrows if disabled or unsupported.
+### Turn-by-Turn and Lane Guidance
+- Shows turn arrows, roundabout exits, distance, and street names on the HUD or cluster.
+- Shows recommended lane arrows (which lane to take) as you approach a turn.
+- Keeps arrows stable when the app recalculates a route.
+
+### High-Guidance View and Progress Bar
+- Switches the HUD to the High-Guidance view when a turn is within 220 m.
+- Shows a perspective road graphic, large turn arrows, roundabout exit numbers, and a live countdown bar.
+- Uses a pure black background so the graphic stays transparent on the windshield.
+- Works with Apple Maps, Google Maps, Yandex Navi, and Waze.
+- Uses 0% CPU when no route is active.
+- Falls back to standard HUD arrows if High-Guidance is off.
 
 ![High-Guidance HUD Preview](assets/high-guidance-preview.png)
 
-- **Waze HUD & Cluster Support (`cphud-waze`)** - Improved daytime banner recognition (dynamic distance/icon tracking during banner animations, better highway exit vs. fork distinction, and 2-line street name support) alongside full-screen and CarPlay Dashboard split-view support (Day & Night).
-  - Supports **turns, forks, exits, U-turns, arrival, and roundabouts with exit numbers**, plus distance and street names (with Latin diacritics).
-  - Activates automatically only when Waze is guiding (`~4.5%` CPU, `~3.4 MB` RAM on OMAP5) and stays completely idle (`0%` capture CPU) when Apple Maps, Google Maps, or Yandex Navi is active.
-  - **Note:** Because Waze does not transmit guidance data in the background, **Waze must remain visible on screen - either full-screen or in CarPlay Dashboard split view** - for HUD/cluster updates to display.
+### Waze Support
+- Reads the Waze turn banner on the screen in Day and Night modes.
+- Works in full-screen view and in CarPlay Dashboard split view.
+- Shows turns, forks, highway exits, U-turns, arrival, roundabouts with exit numbers, distance, and street names.
+- Starts automatically when Waze resumes a route after a car restart.
+- Uses 0% capture CPU when Apple Maps, Google Maps, or Yandex Navi is active.
 
----
+**NOTE:** Keep Waze visible on the CarPlay screen (full-screen or split view). iOS Waze does not send navigation data in the background.
 
-## Disclaimer - Use at Your Own Risk
-
-**I am not responsible for anything you do to your car or head unit. Execute commands and modify files at your own risk - if you break something, only BMW can reflash your head unit. This software is provided as-is, with no warranty.**
-
-- **Tested ONLY on a BMW G30 (`NBTevo_Y21432J`) with a 6WB digital cluster and HUD.**
-- No support is provided for bench setups, retrofits, or other firmware versions.
-- If your head unit has a different `ipod-drvr-iap2.so` binary, the hook automatically disables itself and runs 100% stock.
-
----
-
-## License
-
-Licensed under the **PolyForm Noncommercial License 1.0.0** ([`LICENSE`](LICENSE)).
-
-**This project is free for personal, non-commercial use. Selling it, charging for installation, or bundling it with paid products/services is strictly prohibited.** If you paid for this, you were scammed.
-
-*(KOMBI SOME/IP output is adapted from [NBT-AAD](https://github.com/Sq00ky/Supra-iDrive6-Android-Auto); iAP2 Route Guidance TLV definitions are based on [mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi).)*
+### Automatic Yield to BMW Navigation
+- Stops CarPlay HUD output when you start a built-in BMW navigation route.
+- Does not cancel the built-in BMW route.
+- Starts CarPlay HUD output again when the BMW route ends or when you start a new CarPlay route.
 
 ---
 
@@ -46,13 +45,57 @@ Licensed under the **PolyForm Noncommercial License 1.0.0** ([`LICENSE`](LICENSE
 
 | App | Status | Notes |
 |---|---|---|
-| **Apple Maps** | **Working** | Native iAP2 Route Guidance on HUD & cluster |
-| **Google Maps** | **Working** | Native iAP2 Route Guidance on HUD & cluster |
-| **Yandex Navi** | **Working** | Native iAP2 Route Guidance on HUD & cluster |
-| **Waze** (iOS) | **Working (via `cphud-waze`)** | Reads Waze's turn banner via QNX `libscreen` (turns, forks, roundabouts with exit numbers, distance & street name) in both **full-screen** and **CarPlay Dashboard split view** (Day & Night). **Waze must be visible on screen (full-screen or split view)** because iOS Waze does not send route guidance over iAP2. Automatically idles at 0% capture CPU whenever Apple Maps, Google Maps, or Yandex Navi is active. |
+| **Apple Maps** | Working | Native CarPlay navigation on HUD or cluster. |
+| **Google Maps** | Working | Native CarPlay navigation on HUD or cluster. |
+| **Yandex Navi** | Working | Native CarPlay navigation on HUD or cluster. |
+| **Waze** (iOS) | Working | Uses `cphud-waze`. Keep Waze visible on screen (full-screen or split view). |
+
+---
+
+## Safety and Limits
+
+**CAUTION:** YOU USE THIS SOFTWARE AT YOUR OWN RISK. DO NOT RUN COMMANDS OR CHANGE FILES UNLESS YOU ACCEPT THIS RISK. IF YOU DAMAGE THE HEAD UNIT, ONLY BMW CAN REFLASH IT. THIS SOFTWARE HAS NO WARRANTY.
+
+- I tested this software only on a BMW G30 (`NBTevo_Y21432J`) with a 6WB cluster and HUD.
+- I do not support bench setups, retrofits, or other firmware versions.
+- If your head unit uses a different `ipod-drvr-iap2.so` file, the hook turns itself off and runs stock software.
 
 ---
 
 ## Installation
 
-See **[`install.md`](install.md)** for the step-by-step USB + SSH installation and rollback guide.
+Follow the USB and SSH steps in **[`install.md`](install.md)** to install or remove this software.
+
+---
+
+## Release Notes
+
+### `v0.9.0-beta`
+
+**Added**
+- Added native CarPlay lane guidance (recommended lane arrows before a turn) on the HUD or 6WB cluster.
+- Added route recalculation smoothing so arrows do not flicker or drop during reroutes.
+- Added exact roundabout exit angles when an app does not send an exit angle.
+- Added automatic yield to built-in BMW navigation routes.
+
+**Fixed**
+- Fixed a bug where the turn arrow briefly disappeared next to the street name when the HUD switched between standard view and High-Guidance view.
+- Fixed a bug where Waze did not show on the HUD after a car restart until you started a new route.
+- Fixed false 0 m distance drops and street name flicker in Waze.
+
+### Earlier Releases
+
+- **High-Guidance Progress Bar and Waze Daytime Fixes:** Added the High-Guidance countdown bar within 220 m and improved Waze daytime banner reading.
+- **Waze Support ([#5](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/pull/5)):** Added `cphud-waze` for full-screen and CarPlay Dashboard split view.
+- **Roundabout Exit Arrows and Yandex Navi ([#3](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/pull/3)):** Added roundabout exit arrows with exit numbers and documented Yandex Navi support.
+- **Initial Release:** Added native CarPlay HUD or cluster navigation for Apple Maps and Google Maps on BMW NBT Evo ID6.
+
+---
+
+## License
+
+This project uses the **PolyForm Noncommercial License 1.0.0** ([`LICENSE`](LICENSE)).
+
+This software is free for personal, non-commercial use. Do not sell this software, charge for installation, or bundle it with paid products or services. If you paid for this software, you were scammed.
+
+*(KOMBI output is adapted from [NBT-AAD](https://github.com/Sq00ky/Supra-iDrive6-Android-Auto). iAP2 route guidance definitions are based on [mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi).)*

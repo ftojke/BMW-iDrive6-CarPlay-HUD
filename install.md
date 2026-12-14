@@ -2,16 +2,60 @@
 
 > **Use at your own risk.** Tested only on a BMW G30 with `NBTevo_Y21432J`.
 
-## What You Need
+## Prerequisites (Both Methods)
 
 1. **OBD2-to-ENET cable** connected to your laptop.
-2. **USB flash drive** formatted as **FAT32** or **exFAT** (not NTFS).
-3. **SSH access** to your NBT Evo head unit.
+2. **SSH access** already enabled on your NBT Evo head unit (`hu-omap`).
    - If your head unit does not already have SSH open, tools like [Bavarian SSH Client](https://ssh.bavarian-aa.uk/) and [TurboCode Proxy](https://turbocode.shop/bmw-remote-enet-tool/) are commonly used to open temporary SSH access. **We have not tested those third-party tools and do not guarantee or support them - use them at your own risk.**
+3. **Disconnect/disable CarPlay** on your iPhone before installing, updating, or uninstalling.
+
+## Choose an Installation Method
+
+| Method | Best For | Extra Requirements |
+|---|---|---|
+| **[Option 1: Windows Installer (`installer.bat`)](#option-1-windows-installer-installerbat---no-usb)** | Most Windows users (no USB, no manual commands) | Windows 10/11 + [PuTTY](https://www.putty.org/) (`plink.exe`) |
+| **[Option 2: Manual Installation (USB + SSH)](#option-2-manual-installation-usb--ssh)** | macOS / Linux / advanced users | FAT32/exFAT USB drive + SSH client |
 
 ---
 
-## Step 1: Prepare the USB Drive
+## Option 1: Windows Installer (`installer.bat` - No USB)
+
+> The Windows installer automates file transfer, backups, self-tests, and installation over SSH. It does **not** enable SSH, configure your Ethernet adapter, or support other firmware versions. Automated host tests cover its transaction and error paths; it has not yet been validated end-to-end on a real head unit.
+
+1. Download and extract the **complete repository ZIP**, keeping its folders together.
+2. Install current [PuTTY](https://www.putty.org/) (`plink.exe` with `-pwfile` support). The installer searches standard PuTTY install paths and `PATH`, or you can place `plink.exe` in `tools\`.
+3. Connect ENET, keep the car awake on a stable power supply, and disconnect/disable CarPlay. For updates or removal, reboot the head unit with CarPlay disabled first so no HUD helper processes are running.
+4. Double-click **`installer.bat`**. On startup it automatically checks:
+   - PuTTY `plink.exe` and all local package files,
+   - ENET / SSH reachability (`169.254.199.119:22`),
+   - SSH login (`Enter SSH password`), `hu-omap / QNX`, CarPlay files, firmware compatibility (`NBTevo_Y21432J`), and whether the unit is stock or already has a version installed.
+
+   It then prints either **`Ready to install.`** (or **`Ready to install (update) or uninstall.`**) or **`Issues found:`** listing every blocker before showing the menu:
+
+   ```text
+   1. Install / Update
+   2. Uninstall
+   3. Check installed version
+   0. Exit
+   ```
+
+5. Choose an option:
+   - **`1. Install / Update`** - backs up originals to `p0\installer_backup_*` (current-user-only ACL), uploads and SHA-256 verifies every file, runs self-tests, activates the wrapper and `[ident]` config, and remounts `/fs/sda0` read-only.
+   - **`2. Uninstall`** - restores stock `mm-ipod` and `iap2_Wifi.cfg` and removes HUD files (`/opt/aa-cp`, `/var/opt/aa-cp`).
+   - **`3. Check installed version`** - read-only check; prints stock or the version recorded in `/opt/aa-cp/VERSION` (older manual installs show `Installed, version unknown`).
+6. **Reboot the head unit** (hold the volume knob down for ~30 seconds), connect your iPhone, and start a route in **Apple Maps**, **Google Maps**, **Yandex Navi**, or **Waze**.
+
+**Notes:**
+- **First connection:** Verify the displayed SSH fingerprint and type `TRUST` to pin it. Changed host keys are rejected.
+- **Local SSH tunnel:** If using a local port forward (e.g. `127.0.0.1:6969`), select an option from the menu and enter the address, port, and SSH password.
+- **Backups & rollback:** Failed remote transactions attempt to restore previous files and keep recovery copies in `/tmp/cphud-installer-*` (lost on reboot). An abandoned `/tmp/cphud-installer.lock` blocks further writes until inspected. Keep `p0\installer_backup_*` private as CarPlay config may contain credentials.
+- **CLI flags (advanced):** `tools\windows_installer.ps1` also accepts `-Action Install|Uninstall|Check`, `-ComputerName`, `-Port`, `-PlinkPath`, and `-PasswordFile`.
+
+---
+
+## Option 2: Manual Installation (USB + SSH)
+
+### Step 1: Prepare the USB Drive
 
 Copy these files from this repository to the **root** of your FAT32/exFAT USB flash drive:
 
@@ -25,7 +69,7 @@ Plug the USB drive into the car's USB port and **disconnect your iPhone from Car
 
 ---
 
-## Step 2: Install via SSH
+### Step 2: Install via SSH
 
 Open Terminal / PowerShell and connect to the head unit via SSH:
 
@@ -75,7 +119,7 @@ mount -ur /fs/sda0
 
 ---
 
-## Uninstall / Restore Stock
+### Manual Uninstall / Restore Stock
 
 To revert everything back to 100% factory stock over SSH:
 

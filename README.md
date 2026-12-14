@@ -64,7 +64,13 @@ When you start a CarPlay route, the HUD or cluster shows arrows, roundabouts, la
 
 ## Installation
 
-Follow the USB and SSH steps in **[`install.md`](install.md)** to install or remove this software.
+On Windows, extract the complete repository ZIP and double-click **`installer.bat`**
+for **Install / Update**, **Uninstall**, or **Check installed version**.
+It transfers files over SSH without a USB drive or manually typed PowerShell commands.
+Windows PowerShell and PuTTY `plink.exe` are required; ENET and previously enabled SSH
+access are still needed.
+
+See **[`install.md`](install.md)** for setup, safety checks, recovery, and the alternative manual USB method.
 
 ---
 

@@ -28,7 +28,7 @@
 4. Double-click **`installer.bat`**. On startup it automatically checks:
    - PuTTY `plink.exe` and all local package files,
    - ENET / SSH reachability (`169.254.199.119:22`),
-   - SSH login (`Enter SSH password`), `hu-omap / QNX`, CarPlay files, firmware compatibility (`NBTevo_Y21432J`), and whether the unit is stock or already has a version installed.
+   - SSH login (`Enter SSH password, default is ts&SK412`), `hu-omap / QNX`, CarPlay files, firmware compatibility (`NBTevo_Y21432J`), and whether the unit is stock or already has a version installed.
 
    It then prints either **`Ready to install.`** (or **`Ready to install (update) or uninstall.`**) or **`Issues found:`** listing every blocker before showing the menu:
 

@@ -5,7 +5,8 @@
 .DESCRIPTION
   Password is read from %USERPROFILE%\.bmw-hu\root.pw (ACL: current user only).
   Host keys are pinned in %USERPROFILE%\.bmw-hu\hostkey_<ip>.txt; the first
-  connection to a board saves its fingerprint (trust on first use).
+  connection to a board saves its fingerprint (trust on first use). Use
+  -ConfirmHostKey to require explicit trust, as the Windows menu installer does.
   Project rule: read-only commands only unless the user explicitly approves a write.
 
 .EXAMPLE
@@ -24,17 +25,26 @@ param(
     [int]$TimeoutSec = 60,
     [switch]$DryRun,
     [string]$Target,
-    [string]$PasswordFile
+    [string]$PasswordFile,
+    [ValidateRange(1, 65535)][int]$Port = 22,
+    [string]$PlinkPath,
+    [switch]$ConfirmHostKey,
+    [switch]$QuietTransfer,
+    [switch]$StreamOutput
 )
 
 $ErrorActionPreference = 'Stop'
 $boards = @{ omap = '169.254.199.119'; jacinto = '169.254.199.99' }
 $cfgDir = Join-Path $env:USERPROFILE '.bmw-hu'
 $plink = Join-Path $env:LOCALAPPDATA 'Programs\PuTTY\plink.exe'
+if ($PlinkPath) { $plink = $PlinkPath }
 if (-not $Target) { $Target = 'root@' + $boards[$Board] }
 if (-not $PasswordFile) { $PasswordFile = Join-Path $cfgDir 'root.pw' }
 $hostPart = ($Target -split '@')[-1]
 $keyFile = Join-Path $cfgDir ('hostkey_{0}.txt' -f ($hostPart -replace '[^A-Za-z0-9.\-]', '_'))
+if ($Port -ne 22) {
+    $keyFile = Join-Path $cfgDir ('hostkey_{0}_{1}.txt' -f ($hostPart -replace '[^A-Za-z0-9.\-]', '_'), $Port)
+}
 
 foreach ($p in @($plink, $PasswordFile)) {
     if (-not (Test-Path -LiteralPath $p)) { throw "Missing: $p" }
@@ -77,11 +87,14 @@ function Invoke-Plink([string[]]$argv, [string]$outPath, [int]$timeoutMs, [strin
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
     $proc = [System.Diagnostics.Process]::Start($psi)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $errTask = $proc.StandardError.ReadToEndAsync()
     $fs = $null
     if ($outPath) {
         $fs = [System.IO.File]::Create($outPath)
         $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($fs)
+    } elseif ($StreamOutput) {
+        $outTask = $proc.StandardOutput.ReadLineAsync()
     } else {
         $outTask = $proc.StandardOutput.ReadToEndAsync()
     }
@@ -95,7 +108,11 @@ function Invoke-Plink([string[]]$argv, [string]$outPath, [int]$timeoutMs, [strin
         } else {
             $src = [System.IO.File]::OpenRead($inPath)
             try {
-                $src.CopyTo($proc.StandardInput.BaseStream)
+                $copyTask = $src.CopyToAsync($proc.StandardInput.BaseStream)
+                if (-not $copyTask.Wait($timeoutMs)) {
+                    $proc.Kill()
+                    throw 'Upload timed out (plink stopped).'
+                }
                 $proc.StandardInput.BaseStream.Flush()
             } catch {
                 $inError = $_.Exception.Message
@@ -105,15 +122,25 @@ function Invoke-Plink([string[]]$argv, [string]$outPath, [int]$timeoutMs, [strin
         }
     }
     try { $proc.StandardInput.Close() } catch { }
+    if ($StreamOutput -and -not $outPath) {
+        while ($timer.ElapsedMilliseconds -lt $timeoutMs) {
+            if ($outTask.Wait(100)) {
+                if ($null -eq $outTask.Result) { break }
+                Write-Host $outTask.Result
+                $outTask = $proc.StandardOutput.ReadLineAsync()
+            }
+        }
+    }
     $timedOut = $false
-    if (-not $proc.WaitForExit($timeoutMs)) {
+    $remainingMs = [Math]::Max(1, $timeoutMs - [int]$timer.ElapsedMilliseconds)
+    if (-not $proc.WaitForExit($remainingMs)) {
         $timedOut = $true
         try { $proc.Kill() } catch { }
     }
     $proc.WaitForExit()
     $outTask.Wait()
     $stdout = $null
-    if ($fs) { $fs.Close() } else { $stdout = $outTask.Result }
+    if ($fs) { $fs.Close() } elseif (-not $StreamOutput) { $stdout = $outTask.Result }
     return [pscustomobject]@{
         ExitCode = $proc.ExitCode
         Out      = $stdout
@@ -123,7 +150,7 @@ function Invoke-Plink([string[]]$argv, [string]$outPath, [int]$timeoutMs, [strin
     }
 }
 
-$baseArgs = @('-ssh', '-batch', '-noagent', '-pwfile', $PasswordFile)
+$baseArgs = @('-ssh', '-batch', '-noagent', '-pwfile', $PasswordFile, '-P', "$Port")
 
 $hostKey = $null
 if (Test-Path -LiteralPath $keyFile) { $hostKey = ([IO.File]::ReadAllText($keyFile)).Trim() }
@@ -171,7 +198,8 @@ public sealed class CpHudBindRelay : IDisposable {
 "@
         }
         $userPrefix = if ($Target -match '^([^@]+)@') { $Matches[1] + '@' } else { '' }
-        $relay = New-Object CpHudBindRelay($ethIp, $hostPart, 22)
+        $relay = New-Object CpHudBindRelay($ethIp, $hostPart, $Port)
+        $baseArgs = @('-ssh', '-batch', '-noagent', '-pwfile', $PasswordFile)
         $baseArgs += @('-P', "$($relay.Port)")
         $connectTarget = "${userPrefix}127.0.0.1"
     }
@@ -192,6 +220,15 @@ if (-not $hostKey) {
     $m = [regex]::Match($probe.Err, 'SHA256:[A-Za-z0-9+/]{43}')
     if ($m.Success) {
         $hostKey = $m.Value
+        if ($ConfirmHostKey) {
+            Write-Host "First connection to ${hostPart}:${Port}. SSH host key: $hostKey"
+            Write-Host 'Verify this fingerprint using a trusted source before accepting.'
+            if ((Read-Host 'Type TRUST to save this key') -cne 'TRUST') {
+                if ($relay) { $relay.Dispose() }
+                throw 'SSH host key not accepted. No head-unit files were changed.'
+            }
+        }
+        New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
         [IO.File]::WriteAllText($keyFile, $hostKey, (New-Object System.Text.UTF8Encoding $false))
         [Console]::Error.WriteLine("First connection to ${hostPart}: pinned host key $hostKey")
     } elseif ($probe.ExitCode -ne 0) {
@@ -200,7 +237,7 @@ if (-not $hostKey) {
     }
     if ($relay) {
         $relay.Dispose()
-        $relay = New-Object CpHudBindRelay($ethIp, $hostPart, 22)
+        $relay = New-Object CpHudBindRelay($ethIp, $hostPart, $Port)
         $baseArgs = @('-ssh', '-batch', '-noagent', '-pwfile', $PasswordFile, '-P', "$($relay.Port)")
     }
 }
@@ -216,11 +253,12 @@ try {
 
 if ($res.Out) { Write-Output $res.Out.TrimEnd("`r", "`n") }
 if ($res.Err -and $res.Err.Trim()) { [Console]::Error.WriteLine($res.Err.TrimEnd()) }
-if ($OutFile) { [Console]::Error.WriteLine(('Saved {0} bytes to {1}' -f (Get-Item -LiteralPath $OutFile).Length, $OutFile)) }
+if ($OutFile -and -not $QuietTransfer) { [Console]::Error.WriteLine(('Saved {0} bytes to {1}' -f (Get-Item -LiteralPath $OutFile).Length, $OutFile)) }
 if ($InFile) {
     if ($res.InError) { [Console]::Error.WriteLine("Upload of $InFile failed: $($res.InError)") }
-    else { [Console]::Error.WriteLine(('Sent {0} bytes from {1}' -f (Get-Item -LiteralPath $InFile).Length, $InFile)) }
+    elseif (-not $QuietTransfer) { [Console]::Error.WriteLine(('Sent {0} bytes from {1}' -f (Get-Item -LiteralPath $InFile).Length, $InFile)) }
 }
 if ($res.TimedOut) { [Console]::Error.WriteLine("Timed out after $TimeoutSec s (plink stopped).") }
+if ($res.TimedOut -and $res.ExitCode -eq 0) { exit 1 }
 if ($res.InError -and $res.ExitCode -eq 0) { exit 1 }
 exit $res.ExitCode

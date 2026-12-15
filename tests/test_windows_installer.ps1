@@ -129,10 +129,12 @@ try {
     $script:filesMissing = $true
     Assert-Fails { Confirm-HeadUnitConnection } 'Missing CarPlay files'
     $script:filesMissing = $false
-    $stock = [Text.Encoding]::ASCII.GetBytes('stock')
-    $script:stockTestHash = [BitConverter]::ToString(
-        [Security.Cryptography.SHA256]::Create().ComputeHash($stock)).Replace('-', '')
-    function Get-Baseline([string]$Name) { return $script:stockTestHash }
+    $stock = New-Object byte[] 24
+    $stock[0] = 0x7F; $stock[1] = 0x45; $stock[2] = 0x4C; $stock[3] = 0x46; $stock[4] = 1; $stock[18] = 0x28
+    $driver = [Text.Encoding]::ASCII.GetBytes('driver-iap2-baseline')
+    $script:driverTestHash = [BitConverter]::ToString(
+        [Security.Cryptography.SHA256]::Create().ComputeHash($driver)).Replace('-', '')
+    function Get-Baseline([string]$Name) { return $script:driverTestHash }
     $fakeFiles[$stockPath] = $stock
     $script:fakeFlags = 'END'
     if ((Get-InstallationState $temp).Installed) { throw 'Stock was detected as installed.' }
@@ -149,7 +151,7 @@ try {
     $script:fakeVersion = 'not a version'
     Assert-Fails { Get-InstallationState $temp } 'VERSION file is invalid'
     $fakeFiles["$stockPath.real"] = [byte[]]@(1, 2, 3)
-    Assert-Fails { Get-InstallationState $temp } 'backup does not match'
+    Assert-Fails { Get-InstallationState $temp } 'not a valid ARM ELF binary'
     $fakeFiles["$stockPath.real"] = $stock
     $fakeFiles[$stockPath] = $stock
     Assert-Fails { Get-InstallationState $temp } 'differs from the installed wrapper'
@@ -160,7 +162,7 @@ try {
 
     function Initialize-Connection([string]$Work) { $script:connection = @{} }
     $fakeFiles[$stockPath] = $stock
-    $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $stock
+    $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $driver
     $fakeFiles[$configPath] = [Text.Encoding]::ASCII.GetBytes("[wifi]`n")
     $script:fakeFlags = 'END'
     $script:passwordChoice = 'CANCEL'
@@ -169,6 +171,9 @@ try {
         $messages -notlike '*Cancelled. No head-unit files changed.*') {
         throw 'Installer did not print readiness after passing preflight, or ignored cancellation.'
     }
+    $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = [Text.Encoding]::ASCII.GetBytes('other-driver')
+    Assert-Fails { Invoke-InstallerAction 'Install' } 'Unsupported ipod-drvr-iap2.so (SHA-256:'
+    $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $driver
     $fakeFiles[$configPath] = [Text.Encoding]::ASCII.GetBytes("[ident]`nsendmsgs=0x5200`n")
     $script:failureText = ''
     Assert-Fails {
@@ -181,7 +186,7 @@ try {
     [IO.File]::WriteAllText($script:fakePlink, 'fake')
     function Find-PlinkPath { return $script:fakePlink }
     $fakeFiles[$stockPath] = $stock
-    $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $stock
+    $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $driver
     $fakeFiles[$configPath] = [Text.Encoding]::ASCII.GetBytes("[wifi]`n")
     $script:fakeFlags = 'END'
     $script:endpointError = $false

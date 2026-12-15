@@ -20,7 +20,7 @@
 
 ## Option 1: Windows Installer (`installer.bat` - No USB)
 
-> The Windows installer automates file transfer, backups, self-tests, and installation over SSH. It does **not** enable SSH, configure your Ethernet adapter, or support other firmware versions. Automated host tests cover its transaction and error paths; it has not yet been validated end-to-end on a real head unit.
+> The Windows installer automates file transfer, backups, self-tests, and installation over SSH. It does **not** enable SSH or configure your Ethernet adapter. Compatibility is checked by verifying `ipod-drvr-iap2.so` (not by NBT firmware version string). Automated host tests cover its transaction and error paths; it has not yet been validated end-to-end on a real head unit.
 
 1. Download **[BMW-CarPlay-HUD-Installer.zip](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/latest/download/BMW-CarPlay-HUD-Installer.zip)** (from [Releases](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/latest)) and extract all files to a folder.
 2. Install current [PuTTY](https://www.putty.org/) (`plink.exe` with `-pwfile` support). The installer searches standard PuTTY install paths and `PATH`, or you can place `plink.exe` in `tools\`.
@@ -28,7 +28,7 @@
 4. Double-click **`installer.bat`**. On startup it automatically checks:
    - PuTTY `plink.exe` and all local package files,
    - ENET / SSH reachability (`169.254.199.119:22`),
-   - SSH login (`Enter SSH password, default is ts&SK412`), `hu-omap / QNX`, CarPlay files, firmware compatibility (`NBTevo_Y21432J`), and whether the unit is stock or already has a version installed.
+   - SSH login (`Enter SSH password, default is ts&SK412`), `hu-omap / QNX`, CarPlay files, `ipod-drvr-iap2.so` compatibility, and whether the unit is stock or already has a version installed.
 
    It then prints either **`Ready to install.`** (or **`Ready to install (update) or uninstall.`**) or **`Issues found:`** listing every blocker before showing the menu:
 

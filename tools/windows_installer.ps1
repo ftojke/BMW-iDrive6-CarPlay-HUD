@@ -266,12 +266,13 @@ function Invoke-StartupPreflight {
                     if ($carplayOk) {
                         try {
                             Receive-HUFile '/opt/conn/lib/carplay/ipod-drvr-iap2.so' (Join-Path $work 'driver')
-                            if ((Get-FileHash -LiteralPath (Join-Path $work 'driver')).Hash -ne (Get-Baseline 'ipod-drvr-iap2.so')) {
-                                throw 'Unsupported iAP2 driver/firmware. Only NBTevo_Y21432J is supported.'
+                            $driverHash = (Get-FileHash -LiteralPath (Join-Path $work 'driver') -Algorithm SHA256).Hash
+                            if ($driverHash -ne (Get-Baseline 'ipod-drvr-iap2.so')) {
+                                throw "Unsupported ipod-drvr-iap2.so (SHA-256: $driverHash). The hook requires a matching ipod-drvr-iap2.so binary."
                             }
-                            Write-Host 'Firmware compatibility: OK (NBTevo_Y21432J)'
+                            Write-Host 'iAP2 driver (ipod-drvr-iap2.so): OK'
                         } catch {
-                            Write-Host 'Firmware compatibility: FAILED' -ForegroundColor Red
+                            Write-Host 'iAP2 driver (ipod-drvr-iap2.so): FAILED' -ForegroundColor Red
                             $issues.Add($_.Exception.Message)
                         }
 
@@ -382,20 +383,28 @@ function Get-Baseline([string]$Name) {
     throw "Missing supported firmware hash for $Name."
 }
 
+function Test-ArmElf32([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    return ($bytes.Length -ge 20 -and
+        $bytes[0] -eq 0x7F -and $bytes[1] -eq 0x45 -and $bytes[2] -eq 0x4C -and $bytes[3] -eq 0x46 -and
+        $bytes[4] -eq 1 -and $bytes[18] -eq 0x28)
+}
+
 function Get-InstallationState([string]$Work) {
-    Receive-HUFile $stockPath (Join-Path $Work 'active-mm-ipod')
-    $activeHash = (Get-FileHash -LiteralPath (Join-Path $Work 'active-mm-ipod') -Algorithm SHA256).Hash
-    $stockHash = Get-Baseline 'mm-ipod'
+    $activeFile = Join-Path $Work 'active-mm-ipod'
+    Receive-HUFile $stockPath $activeFile
+    $activeHash = (Get-FileHash -LiteralPath $activeFile -Algorithm SHA256).Hash
     $flags = Invoke-HU "if test -f '$stockPath.real'; then echo REAL; fi; if test -d '$installPath'; then echo PAYLOAD; fi; if test -f '$installPath/VERSION'; then echo VERSION; fi; echo END"
     $hasReal = $flags -match '(?m)^REAL$'
     $hasPayload = $flags -match '(?m)^PAYLOAD$'
     if ($hasReal) {
-        Receive-HUFile "$stockPath.real" (Join-Path $Work 'stock-mm-ipod')
-        if ((Get-FileHash -LiteralPath (Join-Path $Work 'stock-mm-ipod')).Hash -ne $stockHash) {
-            throw 'Stock mm-ipod.real backup does not match the supported firmware. Refusing to modify this unit.'
+        $stockFile = Join-Path $Work 'stock-mm-ipod'
+        Receive-HUFile "$stockPath.real" $stockFile
+        if (-not (Test-ArmElf32 $stockFile)) {
+            throw 'Stock mm-ipod.real backup is not a valid ARM ELF binary. Refusing to modify this unit.'
         }
     }
-    if ($activeHash -eq $stockHash -and -not $hasPayload) {
+    if ((Test-ArmElf32 $activeFile) -and -not $hasPayload) {
         return [pscustomobject]@{ Installed = $false; Version = 'Not installed' }
     }
     if (-not $hasReal -or -not $hasPayload) {
@@ -473,8 +482,9 @@ function Invoke-InstallerAction([string]$Selected) {
             if ($version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$') { throw 'Invalid package VERSION.' }
         }
         Receive-HUFile '/opt/conn/lib/carplay/ipod-drvr-iap2.so' (Join-Path $work 'driver')
-        if ((Get-FileHash -LiteralPath (Join-Path $work 'driver')).Hash -ne (Get-Baseline 'ipod-drvr-iap2.so')) {
-            throw 'Unsupported iAP2 driver/firmware. This installer supports only the tested NBTevo_Y21432J build.'
+        $driverHash = (Get-FileHash -LiteralPath (Join-Path $work 'driver') -Algorithm SHA256).Hash
+        if ($driverHash -ne (Get-Baseline 'ipod-drvr-iap2.so')) {
+            throw "Unsupported ipod-drvr-iap2.so (SHA-256: $driverHash). The hook requires a matching ipod-drvr-iap2.so binary."
         }
         Write-Host "[2/$steps] Checking system compatibility... OK"
         Write-Host "[3/$steps] Checking installed version..."

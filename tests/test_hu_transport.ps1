@@ -90,6 +90,12 @@ public static class FakePlink {
         $rejected = $true
     }
     if (-not $rejected -or (Test-Path -LiteralPath $keyFile)) { throw 'Unapproved host key was pinned.' }
+    $sessionKey = Join-Path $temp 'fresh_session_key.txt'
+    & $hu 'download' -OutFile $binary -HostKeyFile $sessionKey @options
+    if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $keyFile) -or
+        ([IO.File]::ReadAllText($sessionKey)).Trim() -ne $fingerprint) {
+        throw 'Fresh session HostKeyFile failed or wrote to persistent .bmw-hu.'
+    }
     Write-Host 'SSH transport tests passed (expected timeout/key errors above).'
 } finally {
     $env:USERPROFILE = $profileBefore

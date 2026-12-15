@@ -26,8 +26,21 @@ try {
         if ($parseErrors) { throw ($parseErrors | Out-String) }
     }
     $cfg = Join-Path $temp 'config'
-    [IO.File]::WriteAllText($cfg, "[wifi]`n")
+    [IO.File]::WriteAllText($cfg, "[wifi]`r`n")
     Assert-RouteConfig $cfg
+    $merged = Join-Path $temp 'merged'
+    if (-not (Build-RouteConfig $cfg (Join-Path $root 'hook\iap2_ident.cfgfrag') $merged)) {
+        throw 'Build-RouteConfig did not append [ident].'
+    }
+    if ([IO.File]::ReadAllText($merged) -notmatch '(?m)^\[ident\]$') { throw 'Merged config missing [ident].' }
+    if (Build-RouteConfig $merged (Join-Path $root 'hook\iap2_ident.cfgfrag') (Join-Path $temp 'merged2')) {
+        throw 'Build-RouteConfig duplicated existing [ident].'
+    }
+    $crlfSrc = Join-Path $temp 'crlf.txt'
+    $lfDst = Join-Path $temp 'lf.txt'
+    [IO.File]::WriteAllText($crlfSrc, "line1`r`nline2`r`n")
+    Write-LfFile $crlfSrc $lfDst
+    if ([IO.File]::ReadAllBytes($lfDst) -contains 13) { throw 'Write-LfFile left CR byte.' }
     [IO.File]::WriteAllText($cfg, "[ident]`nsendmsgs=0x5200,0x5203`nrecvmsgs=0x5201,0x5202,0x5204`n")
     Assert-RouteConfig $cfg
     [IO.File]::WriteAllText($cfg, "[ident]`nsendmsgs=0x5200`nrecvmsgs=0x5201`n")
@@ -75,14 +88,17 @@ try {
     # Fake only the SSH boundary. Any unexpected remote command fails the test.
     $fakeFiles = @{}
     function Invoke-HU([string]$Command, [string]$InFile, [string]$OutFile) {
-        if ($Command -eq 'id -u') {
-            if ($script:loginError) { throw 'Authentication refused' }
-            return $script:fakeUid
+        if ($Command -match '\b(id|hostname|cmp|cksum|rmdir|awk)\b' -or $Command -match '/tmp/') {
+            throw "Forbidden non-portable command or /tmp path: $Command"
         }
-        if ($Command -eq 'uname -s && hostname') { return $script:fakeIdentity }
-        if ($Command -eq "test -s '$stockPath' && test -s /opt/conn/lib/carplay/ipod-drvr-iap2.so && test -s '$configPath'") {
+        if ($Command -eq 'echo CPHUD_SSH_OK') {
+            if ($script:loginError) { throw 'Authentication refused' }
+            return $script:fakeLogin
+        }
+        if ($Command -eq '/bin/uname -a') { return $script:fakeIdentity }
+        if ($Command -eq "test -f '$stockPath' && test -f /opt/conn/lib/carplay/ipod-drvr-iap2.so && test -f '$configPath' && echo CPHUD_FILES_OK") {
             if ($script:filesMissing) { throw 'Missing CarPlay files' }
-            return ''
+            return 'CPHUD_FILES_OK'
         }
         if ($OutFile -and $Command -match "^cat '(.+)'$") {
             if (-not $fakeFiles.ContainsKey($Matches[1])) { throw "Unexpected remote file: $Command" }
@@ -90,11 +106,28 @@ try {
             return ''
         }
         if ($Command.StartsWith('if test -f ')) { return $script:fakeFlags }
-        if ($Command.StartsWith('test -s ')) { return '' }
-        if ($Command -eq "cat '$installPath/VERSION'") { return $script:fakeVersion }
-        if ($InFile -and $Command.StartsWith('umask 077; cat > ')) {
-            $fakeFiles['/staged'] = [IO.File]::ReadAllBytes($InFile)
-            if ($script:corruptTransfer) { $fakeFiles['/staged'] = [byte[]]@(1, 2, 3) }
+        if ($InFile -and $Command -match "^cat > '(.+)'$") {
+            $fakeFiles[$Matches[1]] = [IO.File]::ReadAllBytes($InFile)
+            if ($script:corruptTransfer) { $fakeFiles[$Matches[1]] = [byte[]]@(1, 2, 3) }
+            return ''
+        }
+        if ($Command.StartsWith('rm -f /dev/shmem/cphud_stage')) { return '' }
+        if ($Command -eq (Get-RemoteSelfTestCommand -Staged)) { return 'QNX' }
+        if ($Command -eq (Get-RemoteSelfTestCommand -Dir '/opt/aa-cp')) { return 'QNX' }
+        if ($Command -eq (Get-RemoteInstallCommand)) {
+            $fakeFiles["$stockPath.real"] = $stock
+            $fakeFiles["$configPath.orig"] = $fakeFiles[$configPath]
+            $fakeFiles[$stockPath] = $fakeFiles['/dev/shmem/cphud_stage_wrapper.sh']
+            $fakeFiles["$installPath/VERSION"] = $fakeFiles['/dev/shmem/cphud_stage_version']
+            if ($fakeFiles.ContainsKey('/dev/shmem/cphud_stage_cfg')) {
+                $fakeFiles[$configPath] = $fakeFiles['/dev/shmem/cphud_stage_cfg']
+            }
+            $script:fakeFlags = "REAL`nPAYLOAD`nVERSION`nCFGORIG`nEND"
+            return ''
+        }
+        if ($Command -eq (Get-RemoteUninstallCommand)) {
+            $fakeFiles[$stockPath] = $stock
+            $script:fakeFlags = 'END'
             return ''
         }
         throw "Unexpected SSH command: $Command"
@@ -103,8 +136,8 @@ try {
         if ($script:endpointError) { throw 'Endpoint unreachable' }
         Write-Host 'ENET connection: OK'
     }
-    $script:fakeUid = '0'
-    $script:fakeIdentity = "QNX`nhu-omap"
+    $script:fakeLogin = "Welcome banner`nCPHUD_SSH_OK"
+    $script:fakeIdentity = "Welcome banner`nQNX hu-omap 6.5.0 2012/06/20 OMAP5430 armle"
     $messages = (& { Confirm-HeadUnitConnection } 6>&1 | Out-String)
     foreach ($expected in @('ENET connection: OK', 'SSH login: OK', 'Head unit: hu-omap / QNX', 'CarPlay files: OK')) {
         if (-not $messages.Contains($expected)) { throw "Missing preflight status: $expected" }
@@ -118,14 +151,14 @@ try {
     if ($failureText -notlike '*SSH login: FAILED*' -or $failureText -like '*SSH login: OK*' -or
         $failureText -like '*CarPlay files: OK*') { throw 'Login failure reported a later check as OK.' }
     $script:loginError = $false
-    $script:fakeUid = '1000'
-    Assert-Fails { Confirm-HeadUnitConnection } 'Expected root'
-    $script:fakeUid = '0'
-    foreach ($identity in @("QNX`nhu-jacinto", "Linux`nhu-omap")) {
-        $script:fakeIdentity = $identity
-        Assert-Fails { Confirm-HeadUnitConnection } 'Expected hu-omap / QNX'
-    }
-    $script:fakeIdentity = "QNX`nhu-omap"
+    $script:fakeLogin = 'unexpected'
+    Assert-Fails { Confirm-HeadUnitConnection } 'Unexpected SSH login response'
+    $script:fakeLogin = 'CPHUD_SSH_OK'
+    $script:fakeIdentity = 'QNX hu-jacinto 6.5.0 armle'
+    Assert-Fails { Confirm-HeadUnitConnection } 'Connected to hu-jacinto'
+    $script:fakeIdentity = 'Linux something 5.15'
+    Assert-Fails { Confirm-HeadUnitConnection } 'Expected hu-omap / QNX'
+    $script:fakeIdentity = 'QNX hu-omap 6.5.0 armle'
     $script:filesMissing = $true
     Assert-Fails { Confirm-HeadUnitConnection } 'Missing CarPlay files'
     $script:filesMissing = $false
@@ -136,29 +169,29 @@ try {
         [Security.Cryptography.SHA256]::Create().ComputeHash($driver)).Replace('-', '')
     function Get-Baseline([string]$Name) { return $script:driverTestHash }
     $fakeFiles[$stockPath] = $stock
-    $script:fakeFlags = 'END'
-    if ((Get-InstallationState $temp).Installed) { throw 'Stock was detected as installed.' }
+    $script:fakeFlags = 'PAYLOAD`nEND'
+    if ((Get-InstallationState $temp).Installed) { throw 'Stock with leftover folder was detected as installed.' }
     $wrapper = [IO.File]::ReadAllBytes((Join-Path $root 'hook\mm-ipod-wrapper.sh'))
     $fakeFiles[$stockPath] = $wrapper
     $fakeFiles["$stockPath.real"] = $stock
-    $fakeFiles["$installPath/mm-ipod-wrapper.sh"] = $wrapper
     $script:fakeFlags = "REAL`nPAYLOAD`nEND"
     $state = Get-InstallationState $temp
     if (-not $state.Installed -or $state.Version -notlike '*version unknown*') { throw 'Legacy detection failed.' }
     $script:fakeFlags = "REAL`nPAYLOAD`nVERSION`nEND"
-    $script:fakeVersion = 'v0.9.0-beta'
+    $fakeFiles["$installPath/VERSION"] = [Text.Encoding]::ASCII.GetBytes("v0.9.0-beta`n")
     if ((Get-InstallationState $temp).Version -ne 'v0.9.0-beta') { throw 'Version detection failed.' }
-    $script:fakeVersion = 'not a version'
+    $fakeFiles["$installPath/VERSION"] = [Text.Encoding]::ASCII.GetBytes("not a version`n")
     Assert-Fails { Get-InstallationState $temp } 'VERSION file is invalid'
     $fakeFiles["$stockPath.real"] = [byte[]]@(1, 2, 3)
     Assert-Fails { Get-InstallationState $temp } 'not a valid ARM ELF binary'
     $fakeFiles["$stockPath.real"] = $stock
-    $fakeFiles[$stockPath] = $stock
-    Assert-Fails { Get-InstallationState $temp } 'differs from the installed wrapper'
+    $fakeFiles[$stockPath] = [Text.Encoding]::ASCII.GetBytes("#!/bin/sh`necho foreign wrapper`n")
+    Assert-Fails { Get-InstallationState $temp } 'Unrecognized mm-ipod wrapper'
     $script:corruptTransfer = $false
-    Send-VerifiedFile $cfg '/staged' $temp
+    Send-VerifiedFile $cfg '/dev/shmem/test_stage' $temp
     $script:corruptTransfer = $true
-    Assert-Fails { Send-VerifiedFile $cfg '/staged' $temp } 'Upload verification failed'
+    Assert-Fails { Send-VerifiedFile $cfg '/dev/shmem/test_stage' $temp } 'Upload verification failed'
+    $script:corruptTransfer = $false
 
     function Initialize-Connection([string]$Work) { $script:connection = @{} }
     $fakeFiles[$stockPath] = $stock
@@ -171,6 +204,21 @@ try {
         $messages -notlike '*Cancelled. No head-unit files changed.*') {
         throw 'Installer did not print readiness after passing preflight, or ignored cancellation.'
     }
+    # Lowercase confirmation works end-to-end for Install and Uninstall
+    $script:passwordChoice = 'install'
+    $installOut = (& { Invoke-InstallerAction 'Install' } 6>&1 | Out-String)
+    if ($installOut -notlike '*Installation successful. Installed version: v0.9.0-beta*') {
+        throw "End-to-end simulated install failed: $installOut"
+    }
+    $script:passwordChoice = 'uninstall'
+    $uninstallOut = (& { Invoke-InstallerAction 'Uninstall' } 6>&1 | Out-String)
+    if ($uninstallOut -notlike '*Uninstall successful.*') {
+        throw "End-to-end simulated uninstall failed: $uninstallOut"
+    }
+    # Clean up test backup folders created in p0\
+    Get-ChildItem -LiteralPath (Join-Path $root 'p0') -Directory -Filter 'installer_backup_*' -ErrorAction SilentlyContinue |
+        Remove-Item -Recurse -Force
+
     $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = [Text.Encoding]::ASCII.GetBytes('other-driver')
     Assert-Fails { Invoke-InstallerAction 'Install' } 'Unsupported ipod-drvr-iap2.so (SHA-256:'
     $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $driver
@@ -181,10 +229,12 @@ try {
     } 'Manual merge required'
     if ($failureText -like '*Ready to install.*') { throw 'Readiness appeared despite failed configuration checks.' }
 
-    # Automatic startup preflight tests: ready (stock), ready (installed), and multi-issue reporting.
+    # Automatic startup preflight tests: ready (stock), ready (installed), outdated plink, and multi-issue reporting.
     $script:fakePlink = Join-Path $temp 'plink.exe'
     [IO.File]::WriteAllText($script:fakePlink, 'fake')
+    $script:plinkPwFileSupported = $true
     function Find-PlinkPath { return $script:fakePlink }
+    function Test-PlinkSupportsPwFile([string]$Path) { return $script:plinkPwFileSupported }
     $fakeFiles[$stockPath] = $stock
     $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $driver
     $fakeFiles[$configPath] = [Text.Encoding]::ASCII.GetBytes("[wifi]`n")
@@ -201,13 +251,17 @@ try {
     }
     $fakeFiles[$stockPath] = $wrapper
     $fakeFiles["$stockPath.real"] = $stock
-    $fakeFiles["$installPath/mm-ipod-wrapper.sh"] = $wrapper
+    $fakeFiles["$installPath/VERSION"] = [Text.Encoding]::ASCII.GetBytes("v0.9.0-beta`n")
     $script:fakeFlags = "REAL`nPAYLOAD`nVERSION`nEND"
-    $script:fakeVersion = 'v0.9.0-beta'
     $preOutput = (& { $script:preResult = Invoke-StartupPreflight } 6>&1 | Out-String)
     if (-not $preResult.Ready -or $preOutput -notlike '*Installed version: v0.9.0-beta*' -or
         $preOutput -notlike '*Ready to install (update) or uninstall.*') {
         throw "Startup preflight (installed) failed: $preOutput"
+    }
+    $script:plinkPwFileSupported = $false
+    $preOutput = (& { $script:preResult = Invoke-StartupPreflight } 6>&1 | Out-String)
+    if ($preResult.Ready -or $preOutput -notlike '*OUTDATED*') {
+        throw "Outdated plink was not caught: $preOutput"
     }
     $script:fakePlink = $null
     $script:endpointError = $true

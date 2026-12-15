@@ -28,6 +28,7 @@ param(
     [string]$PasswordFile,
     [ValidateRange(1, 65535)][int]$Port = 22,
     [string]$PlinkPath,
+    [string]$HostKeyFile,
     [switch]$ConfirmHostKey,
     [switch]$QuietTransfer,
     [switch]$StreamOutput
@@ -45,6 +46,7 @@ $keyFile = Join-Path $cfgDir ('hostkey_{0}.txt' -f ($hostPart -replace '[^A-Za-z
 if ($Port -ne 22) {
     $keyFile = Join-Path $cfgDir ('hostkey_{0}_{1}.txt' -f ($hostPart -replace '[^A-Za-z0-9.\-]', '_'), $Port)
 }
+if ($HostKeyFile) { $keyFile = $HostKeyFile }
 
 foreach ($p in @($plink, $PasswordFile)) {
     if (-not (Test-Path -LiteralPath $p)) { throw "Missing: $p" }
@@ -153,14 +155,23 @@ function Invoke-Plink([string[]]$argv, [string]$outPath, [int]$timeoutMs, [strin
 $baseArgs = @('-ssh', '-batch', '-noagent', '-pwfile', $PasswordFile, '-P', "$Port")
 
 $hostKey = $null
-if (Test-Path -LiteralPath $keyFile) { $hostKey = ([IO.File]::ReadAllText($keyFile)).Trim() }
+$keyAlreadyCached = $false
+if (Test-Path -LiteralPath $keyFile) {
+    $savedKey = ([IO.File]::ReadAllText($keyFile)).Trim()
+    if ($savedKey -eq 'CACHED') { $keyAlreadyCached = $true }
+    elseif ($savedKey) { $hostKey = $savedKey }
+}
 
 $connectTarget = $Target
 $relay = $null
 if (-not $DryRun -and $hostPart -match '^169\.254\.') {
-    $ethIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPAddress -like '169.254.*' -and $_.AddressState -eq 'Preferred' } |
-        Select-Object -First 1).IPAddress
+    $upEthIdx = @(Get-NetAdapter -ErrorAction SilentlyContinue |
+        Where-Object { $_.Status -eq 'Up' -and $_.InterfaceType -eq 6 -and $_.HardwareInterface } |
+        ForEach-Object { $_.ifIndex })
+    $ipCandidates = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -like '169.254.*' -and $_.AddressState -eq 'Preferred' })
+    $ethIp = ($ipCandidates | Where-Object { $upEthIdx -contains $_.InterfaceIndex } | Select-Object -First 1).IPAddress
+    if (-not $ethIp) { $ethIp = ($ipCandidates | Select-Object -First 1).IPAddress }
     if ($ethIp) {
         if (-not ('CpHudBindRelay' -as [type])) {
             Add-Type -TypeDefinition @"
@@ -214,26 +225,32 @@ if ($DryRun) {
     return
 }
 
-if (-not $hostKey) {
+if (-not $hostKey -and -not $keyAlreadyCached) {
     # First contact: in -batch mode plink prints the fingerprint and stops before logging in.
     $probe = Invoke-Plink ($baseArgs + @($connectTarget, 'exit')) $null 30000
-    $m = [regex]::Match($probe.Err, 'SHA256:[A-Za-z0-9+/]{43}')
+    $m = [regex]::Match($probe.Err, '(SHA256:[A-Za-z0-9+/=]+|(?:[0-9a-fA-F]{2}:){15}[0-9a-fA-F]{2})')
+    $keyParent = Split-Path -Parent $keyFile
     if ($m.Success) {
         $hostKey = $m.Value
         if ($ConfirmHostKey) {
             Write-Host "First connection to ${hostPart}:${Port}. SSH host key: $hostKey"
             Write-Host 'Verify this fingerprint using a trusted source before accepting.'
-            if ((Read-Host 'Type TRUST to save this key') -cne 'TRUST') {
+            if ((Read-Host 'Type TRUST to save this key') -ine 'TRUST') {
                 if ($relay) { $relay.Dispose() }
                 throw 'SSH host key not accepted. No head-unit files were changed.'
             }
         }
-        New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+        if ($keyParent) { New-Item -ItemType Directory -Force -Path $keyParent | Out-Null }
         [IO.File]::WriteAllText($keyFile, $hostKey, (New-Object System.Text.UTF8Encoding $false))
-        [Console]::Error.WriteLine("First connection to ${hostPart}: pinned host key $hostKey")
-    } elseif ($probe.ExitCode -ne 0) {
+        if (-not $QuietTransfer) {
+            [Console]::Error.WriteLine("First connection to ${hostPart}: pinned host key $hostKey")
+        }
+    } elseif ($probe.ExitCode -eq 0) {
+        if ($keyParent) { New-Item -ItemType Directory -Force -Path $keyParent | Out-Null }
+        [IO.File]::WriteAllText($keyFile, 'CACHED', (New-Object System.Text.UTF8Encoding $false))
+    } else {
         if ($relay) { $relay.Dispose() }
-        throw ("Could not get host key for {0}:`n{1}" -f $hostPart, $probe.Err.Trim())
+        throw ("Could not connect / get host key for {0}:`n{1}" -f $hostPart, $probe.Err.Trim())
     }
     if ($relay) {
         $relay.Dispose()
@@ -252,7 +269,12 @@ try {
 }
 
 if ($res.Out) { Write-Output $res.Out.TrimEnd("`r", "`n") }
-if ($res.Err -and $res.Err.Trim()) { [Console]::Error.WriteLine($res.Err.TrimEnd()) }
+if ($res.Err -and $res.Err.Trim()) {
+    [Console]::Error.WriteLine($res.Err.TrimEnd())
+    if ($res.Err -match 'Host key does not match') {
+        [Console]::Error.WriteLine("Hint: If you connected to a different head unit, delete $keyFile and retry.")
+    }
+}
 if ($OutFile -and -not $QuietTransfer) { [Console]::Error.WriteLine(('Saved {0} bytes to {1}' -f (Get-Item -LiteralPath $OutFile).Length, $OutFile)) }
 if ($InFile) {
     if ($res.InError) { [Console]::Error.WriteLine("Upload of $InFile failed: $($res.InError)") }

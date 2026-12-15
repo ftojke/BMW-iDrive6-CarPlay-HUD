@@ -24,7 +24,7 @@
 
 1. Download **[BMW-CarPlay-HUD-Installer.zip](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/latest/download/BMW-CarPlay-HUD-Installer.zip)** (from [Releases](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/latest)) and extract all files to a folder.
 2. Install current [PuTTY](https://www.putty.org/) (`plink.exe` with `-pwfile` support). The installer searches standard PuTTY install paths and `PATH`, or you can place `plink.exe` in `tools\`.
-3. Connect ENET, keep the car awake on a stable power supply, and disconnect/disable CarPlay. For updates or removal, reboot the head unit with CarPlay disabled first so no HUD helper processes are running.
+3. Connect ENET, keep the car awake on a stable power supply, and disconnect/disable CarPlay on your iPhone.
 4. Double-click **`installer.bat`**. On startup it automatically checks:
    - PuTTY `plink.exe` and all local package files,
    - ENET / SSH reachability (`169.254.199.119:22`),
@@ -46,9 +46,9 @@
 6. **Reboot the head unit** (hold the volume knob down for ~30 seconds), connect your iPhone, and start a route in **Apple Maps**, **Google Maps**, **Yandex Navi**, or **Waze**.
 
 **Notes:**
-- **First connection:** Verify the displayed SSH fingerprint and type `TRUST` to pin it. Changed host keys are rejected.
+- **SSH host key:** On each run, the installer automatically reads the connected head unit's current SSH host key for that session (so connecting to different cars or temporary SSH sessions works seamlessly without stale cached keys).
 - **Local SSH tunnel:** If using a local port forward (e.g. `127.0.0.1:6969`), select an option from the menu and enter the address, port, and SSH password.
-- **Backups & rollback:** Failed remote transactions attempt to restore previous files and keep recovery copies in `/tmp/cphud-installer-*` (lost on reboot). An abandoned `/tmp/cphud-installer.lock` blocks further writes until inspected. Keep `p0\installer_backup_*` private as CarPlay config may contain credentials.
+- **Staging & backups:** Files are staged and SHA-256 verified in RAM (`/dev/shmem`) and self-tested before `/fs/sda0` is remounted writable. Local backups are saved in `p0\installer_backup_*` (keep them private as CarPlay config may contain credentials).
 - **CLI flags (advanced):** `tools\windows_installer.ps1` also accepts `-Action Install|Uninstall|Check`, `-ComputerName`, `-Port`, `-PlinkPath`, and `-PasswordFile`.
 
 ---

@@ -17,9 +17,9 @@ $files = @(
     'hook\iap2_ident.cfgfrag',
     'p0\baseline_hashes.txt',
     'tools\hu.ps1',
-    'tools\windows_installer.ps1',
-    'tools\installer_remote.sh'
+    'tools\windows_installer.ps1'
 )
+$lfFiles = @('VERSION', 'hook\mm-ipod-wrapper.sh', 'hook\iap2_ident.cfgfrag')
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('cphud-zip-' + [guid]::NewGuid().ToString('N'))
 try {
     New-Item -ItemType Directory -Path $stage | Out-Null
@@ -28,7 +28,12 @@ try {
         if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing required file: $rel" }
         $dst = Join-Path $stage $rel
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-        Copy-Item -LiteralPath $src -Destination $dst
+        if ($lfFiles -contains $rel) {
+            $bytes = [IO.File]::ReadAllBytes($src) | Where-Object { $_ -ne 13 }
+            [IO.File]::WriteAllBytes($dst, [byte[]]$bytes)
+        } else {
+            Copy-Item -LiteralPath $src -Destination $dst
+        }
     }
     if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $OutFile -CompressionLevel Optimal

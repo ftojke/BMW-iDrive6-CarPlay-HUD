@@ -35,7 +35,7 @@ Both methods require an ENET connection and SSH access already enabled on the he
 - Shows turn arrows, roundabout exits, distance, and street names on the HUD or cluster.
 - Keeps arrows stable when the app recalculates a route.
 
-![Turn left onto Park Avenue in 350 m or exit right onto Airport Road in 600 m](assets/turn-by-turn-preview.png)
+![Turn left onto Park Avenue in 350 m or exit right onto Airport Road in 600 m](assets/turn-arrows-a49f42ff.png)
 
 ### High-Guidance View and Progress Bar
 - Switches the HUD to the High-Guidance view when a turn is within 220 m.

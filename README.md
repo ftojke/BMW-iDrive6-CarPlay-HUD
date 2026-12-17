@@ -7,7 +7,7 @@
 ### Standalone Windows installer
 
 - Run one EXE to check compatibility, test the package in RAM, install, update, uninstall or download diagnostic logs.
-- Enter your SSH password once per session. Changing the IP address or port clears the masked password. The installer never saves it to disk.
+- Enter your SSH password(default password is ts&SK412) once per session. Changing the IP address or port clears the masked password. The installer never saves it to disk.
 - Installation, updates and removal stop if CarPlay is active or the installer cannot verify its state. The check runs again just before enabling writes.
 - The installer saves a local backup, verifies staged files and attempts to roll back incomplete changes. It checks that the filesystem is read-only again before reporting success.
 

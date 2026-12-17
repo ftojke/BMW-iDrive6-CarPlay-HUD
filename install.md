@@ -1,5 +1,13 @@
 # Installation Guide | v0.9.1-beta
 
+## Install or update
+
+The Windows installer includes its SSH client. After updating, use **Check version** to confirm `v0.9.1-beta`.
+
+The HUD automatically restarts each diagnostic log before the next entry would exceed its limit. The three default logs in RAM share a total budget of 640 KiB. After installation, routine log maintenance requires no manual reboot.
+
+> **Use at your own risk.** Tested only on a BMW G30 with `NBTevo_Y21432J`.
+
 ## Download logs from an existing installation
 
 You can collect logs from an earlier version without updating it. After the test drive, park the vehicle. Keep the head unit on. Collect the logs before a restart.
@@ -11,14 +19,6 @@ You can collect logs from an earlier version without updating it. After the test
 5. Review the files for private information, including street names, before you share them. The installer does not send the ZIP to anyone.
 
 The ZIP includes available non-empty logs (`cphud.log`, `cphud_hg.log`, `cphud_waze.log`) and a report in `mount.txt`. The report includes only the mount entry for `/fs/sda0`. If QNX omits the flags, the mount line cannot confirm read-only mode. A mount report alone does not show navigation events.
-
-## Install or update
-
-The Windows installer includes its SSH client. After updating, use **Check version** to confirm `v0.9.1-beta`.
-
-The HUD automatically restarts each diagnostic log before the next entry would exceed its limit. The three default logs in RAM share a total budget of 640 KiB. After installation, routine log maintenance requires no manual reboot.
-
-> **Use at your own risk.** Tested only on a BMW G30 with `NBTevo_Y21432J`.
 
 ## Prerequisites
 
@@ -38,8 +38,8 @@ The HUD automatically restarts each diagnostic log before the next entry would e
 
 ## Windows installer
 
-1. Extract `BMW-CarPlay-HUD-Installer-v0.9.1-beta.zip` and run the EXE. Park the car and keep power stable.
-2. Connect ENET, enter the address, port and SSH password, and select **Check version**. Verify the SSH fingerprint before continuing. The masked password stays in the window until cleared, the endpoint changes or the app closes.
+1. Extract `BMW-CarPlay-HUD-Installer-v0.9.1-beta.zip` and run the EXE(or just download .exe directly and run it). Park the car and keep power stable.
+2. Connect ENET, enter the address, port and SSH password(default password for bmw idrive nbt6 evo is ts&SK412), and select **Check version**. Verify the SSH fingerprint before continuing. The masked password stays in the window until cleared, the endpoint changes or the app closes.
 3. Select **Test in RAM** to verify temporary transfers, loader tests and read-only status without installation.
 4. Disconnect CarPlay before selecting **Install / Update** or **Uninstall**. Keep it disconnected throughout the operation. The EXE refuses to enable writes if the CarPlay Wi-Fi process is active or the check fails. Review the confirmation and wait for the final read-only and file checks before restarting the head unit.
 5. Use **Open folder** for activity logs and backups. Keep backups private. See [the installer guide](installer/README.md) for details.

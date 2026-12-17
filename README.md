@@ -21,7 +21,6 @@ Both methods require an ENET connection and SSH access already enabled on the he
 - Enter your SSH password once per session. Changing the IP address or port clears the masked password. The installer never saves it to disk.
 - Installation, updates and removal stop if CarPlay is active or the installer cannot verify its state. The check runs again just before enabling writes.
 - The installer saves a local backup, verifies staged files and attempts to roll back incomplete changes. It checks that the filesystem is read-only again before reporting success.
-- Fixed blank buttons and added a local activity log and a second way to refresh progress. The installer works without the QNX `id` and `sync` utilities.
 
 ### Navigation and diagnostics
 

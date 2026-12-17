@@ -18,16 +18,6 @@ The Windows installer includes its SSH client. After updating, use **Check versi
 
 The HUD automatically restarts each diagnostic log before the next entry would exceed its limit. The three default logs in RAM share a total budget of 640 KiB. After installation, routine log maintenance requires no manual reboot.
 
-### What to check
-
-- Start a route in Apple Maps. Check whether the HUD keeps the starting street until CarPlay changes to the first turn.
-- Compare the HUD and CarPlay near 900 ft, 500 ft and below 100 ft. Please report the app, both distances and whether the difference persists for more than one step.
-- At arrival, check whether the HUD shows the destination supplied by CarPlay.
-- If you also use Waze, check the banner with the snow overlay visible.
-
-Have a passenger record observations or review them when parked. This build has been tested in an emulator. Vehicle validation is pending.
-
-
 > **Use at your own risk.** Tested only on a BMW G30 with `NBTevo_Y21432J`.
 
 ## Prerequisites

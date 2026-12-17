@@ -2,17 +2,6 @@
 
 **v0.9.1-beta** for BMW NBT Evo ID6. See turns, lane guidance, distances and street names on the head-up display or digital instrument cluster while using Apple Maps, Google Maps, Yandex Navi or Waze.
 
-## Downloads
-
-| Install v0.9.1-beta | Download | What you need |
-| --- | --- | --- |
-| **1. Windows installer** | [Standalone EXE](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.exe) / [ZIP with guide](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.zip) | Windows 10/11 x64 and ENET. SSH is built in. No PuTTY or USB drive needed. |
-| **2. Manual installation** | [USB files ZIP](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-USB-v0.9.1-beta.zip) | Copy the extracted files to a USB drive, then run the [SSH instructions](install.md#manual-installation). |
-
-**Previous version** | [Download v0.9.0-beta Windows installer](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.0-beta/BMW-CarPlay-HUD-Installer.zip) | [Old release and source code](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/tag/v0.9.0-beta)
-
-Both methods require an ENET connection and SSH access already enabled on the head unit. **Park the car, keep power stable and disconnect CarPlay before making changes.** Read the [installation and recovery guide](install.md) first. The Windows EXE is unsigned.
-
 ## What's new in v0.9.1-beta
 
 ### Standalone Windows installer
@@ -29,7 +18,16 @@ Both methods require an ENET connection and SSH access already enabled on the he
 - **Waze** filters snow overlay artifacts when reading the turn banner.
 - **RAM logs** are capped at 640 KiB combined. The main and Waze logs each get 256 KiB and High-Guidance gets 128 KiB. Repeated messages are suppressed for five seconds.
 
-![Windows installer](assets/windows-installer.png)
+## Downloads
+
+| Install v0.9.1-beta | Download | What you need |
+| --- | --- | --- |
+| **1. Windows installer** | [Standalone EXE](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.exe) / [ZIP with guide](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.zip) | Windows 10/11 x64 and ENET. SSH is built in. No PuTTY or USB drive needed. |
+| **2. Manual installation** | [USB files ZIP](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-USB-v0.9.1-beta.zip) | Copy the extracted files to a USB drive, then run the [SSH instructions](install.md#manual-installation). |
+
+**Previous version** | [Download v0.9.0-beta Windows installer](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.0-beta/BMW-CarPlay-HUD-Installer.zip) | [Old release and source code](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/tag/v0.9.0-beta)
+
+Both methods require an ENET connection and SSH access already enabled on the head unit. **Park the car, keep power stable and disconnect CarPlay before making changes.** Read the [installation and recovery guide](install.md) first. The Windows EXE is unsigned.
 
 ## Features
 
@@ -37,6 +35,8 @@ Both methods require an ENET connection and SSH access already enabled on the he
 - Shows turn arrows, roundabout exits, distance, and street names on the HUD or cluster.
 - Shows recommended lane arrows (which lane to take) as you approach a turn.
 - Keeps arrows stable when the app recalculates a route.
+
+![Turn-by-turn illustration showing two recommended left lanes and a right exit lane](assets/turn-by-turn-preview.png)
 
 ### High-Guidance View and Progress Bar
 - Switches the HUD to the High-Guidance view when a turn is within 220 m.

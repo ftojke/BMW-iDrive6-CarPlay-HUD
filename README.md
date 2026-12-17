@@ -1,6 +1,6 @@
 # BMW iDrive 6 | CarPlay navigation on the HUD and instrument cluster
 
-**v0.9.1-beta** for BMW NBT Evo ID6. See turns, lane guidance, distances and street names on the head-up display or digital instrument cluster while using Apple Maps, Google Maps, Yandex Navi or Waze.
+**v0.9.1-beta** for BMW NBT Evo ID6. See turns, distances and street names on the head-up display or digital instrument cluster while using Apple Maps, Google Maps, Yandex Navi or Waze.
 
 ## What's new in v0.9.1-beta
 
@@ -31,12 +31,11 @@ Both methods require an ENET connection and SSH access already enabled on the he
 
 ## Features
 
-### Turn-by-Turn and Lane Guidance
+### Turn-by-Turn Guidance
 - Shows turn arrows, roundabout exits, distance, and street names on the HUD or cluster.
-- Shows recommended lane arrows (which lane to take) as you approach a turn.
 - Keeps arrows stable when the app recalculates a route.
 
-![Turn-by-turn illustration showing two recommended left lanes and a right exit lane](assets/turn-by-turn-preview.png)
+![Turn left onto Park Avenue in 350 m or exit right onto Airport Road in 600 m](assets/turn-by-turn-preview.png)
 
 ### High-Guidance View and Progress Bar
 - Switches the HUD to the High-Guidance view when a turn is within 220 m.

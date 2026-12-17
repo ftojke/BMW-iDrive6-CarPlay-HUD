@@ -14,3 +14,5 @@ build/*.log
 build/libnbt_carplay_hud.so
 
 docs/
+
+/CarPlay-HUD-Logs-*.zip

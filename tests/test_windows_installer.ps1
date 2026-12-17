@@ -91,6 +91,11 @@ try {
         if ($Command -match '\b(id|hostname|cmp|cksum|rmdir|awk)\b' -or $Command -match '/tmp/') {
             throw "Forbidden non-portable command or /tmp path: $Command"
         }
+        if ($Command -eq 'mount') { return $script:mountReport }
+        if ($Command -match "^if test -f '(/dev/shmem/cphud[^']+)'[;] then echo PRESENT") {
+            if ($fakeFiles.ContainsKey($Matches[1])) { return 'PRESENT' }
+            return 'MISSING'
+        }
         if ($Command -eq 'echo CPHUD_SSH_OK') {
             if ($script:loginError) { throw 'Authentication refused' }
             return $script:fakeLogin
@@ -194,6 +199,35 @@ try {
     $script:corruptTransfer = $false
 
     function Initialize-Connection([string]$Work) { $script:connection = @{} }
+    $script:mountReport = '/dev/sda0t179 on /fs/sda0 type qnx6'
+    if ((Get-MountReport).Mode -ne 'unknown') { throw 'Missing flags must not imply read-only.' }
+    $script:mountReport += ' (rw)'
+    Assert-Fails { Confirm-Remount } 'still reports read-write'
+    $script:mountReport = "/dev/data on /fs/sda01 type qnx6 (rw)`n/dev/root on /fs/sda0 type qnx6 (ro)"
+    if ((Get-MountReport).Mode -ne 'read-only') { throw 'Incorrect mount detection.' }
+    $savedProject = $project
+    $project = $temp
+    $fakeFiles['/dev/shmem/cphud.log'] = [Text.Encoding]::ASCII.GetBytes("sample")
+    $fakeFiles['/dev/shmem/cphud_hg.log'] = [byte[]]@()
+    $fakeFiles['/dev/shmem/cphud_stage_version'] = [Text.Encoding]::ASCII.GetBytes("excluded")
+    $text = (& { Invoke-InstallerAction 'Logs' } 6>&1 | Out-String)
+    if (!$text.Contains('Downloaded 1 of 3') -or !$text.Contains('empty') -or !$text.Contains('missing')) { throw $text }
+    $archive = Get-ChildItem -LiteralPath $temp -Filter 'CarPlay-HUD-Logs-*.zip'
+    $zip = [IO.Compression.ZipFile]::OpenRead($archive.FullName)
+    try {
+        if ($zip.Entries.Count -ne 2 -or !$zip.GetEntry('mount.txt') -or $zip.GetEntry('cphud.log').Length -ne 6) {
+            throw 'Unexpected diagnostic archive contents.'
+        }
+    } finally { $zip.Dispose() }
+    foreach ($name in 'cphud_hg.log','cphud_waze.log') {
+        $fakeFiles["/dev/shmem/$name"] = [Text.Encoding]::ASCII.GetBytes('sample')
+    }
+    $text = (& { Invoke-InstallerAction 'Logs' } 6>&1 | Out-String)
+    if (!$text.Contains('Downloaded 3 of 3')) { throw $text }
+    foreach ($name in 'cphud.log','cphud_hg.log','cphud_waze.log') { $fakeFiles.Remove("/dev/shmem/$name") }
+    $text = (& { Invoke-InstallerAction 'Logs' } 6>&1 | Out-String)
+    if (!$text.Contains('Downloaded 0 of 3')) { throw $text }
+    $project = $savedProject
     $fakeFiles[$stockPath] = $stock
     $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $driver
     $fakeFiles[$configPath] = [Text.Encoding]::ASCII.GetBytes("[wifi]`n")
@@ -205,9 +239,18 @@ try {
         throw 'Installer did not print readiness after passing preflight, or ignored cancellation.'
     }
     # Lowercase confirmation works end-to-end for Install and Uninstall
+    # Keep simulated backups out of the real project.
+    $project = Join-Path $temp 'simulated'
+    New-Item -ItemType Directory -Path $project | Out-Null
+    foreach ($rel in @($payload.Values) + @('p0\baseline_hashes.txt','hook\iap2_ident.cfgfrag')) {
+        $dst = Join-Path $project $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $root $rel) -Destination $dst
+    }
     $script:passwordChoice = 'install'
     $installOut = (& { Invoke-InstallerAction 'Install' } 6>&1 | Out-String)
-    if ($installOut -notlike '*Installation successful. Installed version: v0.9.0-beta*') {
+    $expectedVersion = [IO.File]::ReadAllText((Join-Path $root 'VERSION')).Trim()
+    if (-not $installOut.Contains("Installation successful. Installed version: $expectedVersion")) {
         throw "End-to-end simulated install failed: $installOut"
     }
     $script:passwordChoice = 'uninstall'
@@ -215,10 +258,7 @@ try {
     if ($uninstallOut -notlike '*Uninstall successful.*') {
         throw "End-to-end simulated uninstall failed: $uninstallOut"
     }
-    # Clean up test backup folders created in p0\
-    Get-ChildItem -LiteralPath (Join-Path $root 'p0') -Directory -Filter 'installer_backup_*' -ErrorAction SilentlyContinue |
-        Remove-Item -Recurse -Force
-
+    $project = $savedProject
     $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = [Text.Encoding]::ASCII.GetBytes('other-driver')
     Assert-Fails { Invoke-InstallerAction 'Install' } 'Unsupported ipod-drvr-iap2.so (SHA-256:'
     $fakeFiles['/opt/conn/lib/carplay/ipod-drvr-iap2.so'] = $driver

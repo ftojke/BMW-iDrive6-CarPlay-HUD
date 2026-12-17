@@ -36,6 +36,7 @@
    1. Install / Update
    2. Uninstall
    3. Check installed version
+   4. Download logs (read-only)
    0. Exit
    ```
 
@@ -43,7 +44,12 @@
    - **`1. Install / Update`** - backs up originals to `p0\installer_backup_*` (current-user-only ACL), uploads and SHA-256 verifies every file, runs self-tests, activates the wrapper and `[ident]` config, and remounts `/fs/sda0` read-only.
    - **`2. Uninstall`** - restores stock `mm-ipod` and `iap2_Wifi.cfg` and removes HUD files (`/opt/aa-cp`, `/var/opt/aa-cp`).
    - **`3. Check installed version`** - read-only check; prints stock or the version recorded in `/opt/aa-cp/VERSION` (older manual installs show `Installed, version unknown`).
-6. **Reboot the head unit** (hold the volume knob down for ~30 seconds), connect your iPhone, and start a route in **Apple Maps**, **Google Maps**, **Yandex Navi**, or **Waze**.
+   - **`4. Download logs`** - collects available logs from an existing installation without changing files on the head unit. Park the car and use this option before you restart the head unit. No update is required.
+6. **After an installation, update or uninstall, reboot the head unit** (hold the volume knob down for ~30 seconds), connect your iPhone, and start a route in **Apple Maps**, **Google Maps**, **Yandex Navi**, or **Waze**.
+
+### Diagnostic ZIP
+
+Option 4 saves `CarPlay-HUD-Logs-*.zip` next to `installer.bat`. It includes the available non-empty logs (`cphud.log`, `cphud_hg.log`, `cphud_waze.log`) and a collection report in `mount.txt`. If QNX omits the mount flags for `/fs/sda0`, the report shows `unknown`. Check the file count and remove private information such as street names before sharing. The installer does not upload the archive.
 
 **Notes:**
 - **SSH host key:** On each run, the installer automatically reads the connected head unit's current SSH host key for that session (so connecting to different cars or temporary SSH sessions works seamlessly without stale cached keys).

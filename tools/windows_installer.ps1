@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 [CmdletBinding()]
 param(
-    [ValidateSet('Menu', 'Install', 'Uninstall', 'Check')][string]$Action = 'Menu',
+    [ValidateSet('Menu', 'Install', 'Uninstall', 'Check', 'Logs')][string]$Action = 'Menu',
     [string]$ComputerName,
     [ValidateRange(1, 65535)][int]$Port = 22,
     [string]$PasswordFile,
@@ -547,6 +547,88 @@ function Get-RemoteSelfTestCommand([string]$Dir = '/dev/shmem', [switch]$Staged)
     return "LD_PRELOAD='$Dir/libnbt_carplay_hud.so' NBT_CARPLAY_SELFTEST=1 /bin/uname && '$Dir/cphud-waze' --selftest && '$Dir/cphud-hg' --selftest"
 }
 
+function Get-MountReport {
+    $lines = (Invoke-HU 'mount') -split "\n"
+    $entry = @($lines | Where-Object { $_ -match '\son\s+/fs/sda0/?(?:\s|$)' })
+    $mode = 'unknown'
+    if ($entry.Count -eq 1) {
+        $flags = ($entry[0] -split '\son\s+/fs/sda0/?', 2)[1]
+        if ($flags -match '\b(rw|read-write)\b') { $mode = 'read-write' }
+        elseif ($flags -match '\b(ro|read-only)\b') { $mode = 'read-only' }
+    }
+    return [pscustomobject]@{ Mode = $mode; Entry = ($entry -join [Environment]::NewLine) }
+}
+
+function Confirm-Remount {
+    # The remote command already checked mount -ur. Some QNX builds omit flags in mount output.
+    try { $mode = (Get-MountReport).Mode } catch { $mode = 'unknown' }
+    if ($mode -eq 'read-write') { throw '/fs/sda0 still reports read-write. Check the head unit.' }
+    if ($mode -eq 'unknown') {
+        Write-Warning 'Read-only remount command succeeded. Could not independently confirm /fs/sda0 mode.'
+    } else { Write-Host 'Verified /fs/sda0: read-only.' }
+}
+
+function Save-DiagnosticLogs([string]$Work) {
+    $folder = Join-Path $Work 'diagnostics'
+    New-Item -ItemType Directory -Path $folder | Out-Null
+    $report = @('Collected at ' + (Get-Date -Format o))
+    $count = 0
+    foreach ($name in 'cphud.log', 'cphud_hg.log', 'cphud_waze.log') {
+        $remote = "/dev/shmem/$name"
+        $local = Join-Path $Work $name
+        try {
+            $result = Invoke-HU "if test -f '$remote'; then echo PRESENT; else echo MISSING; fi"
+            if ($result -match '(?m)^PRESENT$') {
+                Receive-HUFile $remote $local
+                if ((Get-Item -LiteralPath $local).Length -gt 0) {
+                    Move-Item -LiteralPath $local -Destination $folder
+                    $count++
+                    $status = 'downloaded'
+                } else { $status = 'empty' }
+            } elseif ($result -match '(?m)^MISSING$') { $status = 'missing' }
+            else { $status = 'unexpected reply' }
+        } catch { $status = 'transfer failed' }
+        Write-Host "$name - $status"
+        $report += "$name - $status"
+    }
+    $mount = $null
+    try {
+        $mount = Get-MountReport
+        $report += "Mode of /fs/sda0: $($mount.Mode)"
+        $report += $mount.Entry
+        Write-Host "/fs/sda0 mode: $($mount.Mode)"
+    } catch { $report += 'Mount query failed.' }
+    if (!$count) {
+        if (!$mount -or !$mount.Entry) { throw 'No logs or mount details available. Check the connection.' }
+        Write-Warning 'Mount report only. Collect logs after navigation, before restart.'
+    }
+    [IO.File]::WriteAllLines((Join-Path $folder 'mount.txt'), [string[]]$report)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = Join-Path $project ('CarPlay-HUD-Logs-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.zip')
+    [IO.Compression.ZipFile]::CreateFromDirectory($folder, $zip)
+    Write-Host "Downloaded $count of 3 logs. No head-unit files changed."
+    Write-Host "Saved ZIP: $zip"
+    Write-Warning 'Review the ZIP for street names and private information before sharing. Nothing was uploaded.'
+}
+
+function Get-WriteMountCommands {
+    # ksh exit trap makes a best-effort remount if the session terminates early.
+    @(
+        'restore_ro() { mount -ur /fs/sda0 || { echo "Read-only remount failed" >&2; return 1; }; }'
+        'trap ''restore_ro'' 0'
+        'trap ''exit 1'' 1 2 15'
+        'mount -uw /fs/sda0 || { trap - 0; exit 1; }'
+    )
+}
+
+function Get-ReadOnlyMountCommands {
+    @(
+        'if command -v sync >/dev/null 2>&1; then sync || ok=0; fi'
+        'restore_ro || exit 1'
+        'trap - 0 1 2 15'
+    )
+}
+
 function Get-RemoteInstallCommand {
     # Uses ONLY proven QNX /bin utilities and ksh builtins (zero /usr/bin or /tmp dependencies).
     $lines = @(
@@ -556,7 +638,7 @@ function Get-RemoteInstallCommand {
         'slay -Q cphud-hg 2>/dev/null || true'
         'slay -Q mm-ipod 2>/dev/null || true'
         'rm -f /dev/shmem/cphud_hg.pid /dev/shmem/cphud_hg.ready /dev/shmem/cphud_waze.pid /dev/shmem/cphud_waze.state.tmp'
-        'mount -uw /fs/sda0 || exit 1'
+        Get-WriteMountCommands
         'ok=0'
         'if mkdir -p /fs/sda0/opt/aa-cp &&'
         '   cp /dev/shmem/cphud_stage.so /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so &&'
@@ -578,8 +660,7 @@ function Get-RemoteInstallCommand {
         '        fi'
         '    fi'
         'fi'
-        'sync'
-        'mount -ur /fs/sda0 || exit 1'
+        Get-ReadOnlyMountCommands
         'rm -f /dev/shmem/cphud_stage.so /dev/shmem/cphud_stage_waze /dev/shmem/cphud_stage_hg /dev/shmem/cphud_stage_wrapper.sh /dev/shmem/cphud_stage_version /dev/shmem/cphud_stage_cfg'
         'test "$ok" = 1'
     )
@@ -595,7 +676,7 @@ function Get-RemoteUninstallCommand {
         'slay -Q cphud-hg 2>/dev/null || true'
         'slay -Q mm-ipod 2>/dev/null || true'
         'rm -f /dev/shmem/cphud_hg.* /dev/shmem/cphud_waze.*'
-        'mount -uw /fs/sda0 || exit 1'
+        Get-WriteMountCommands
         'ok=0'
         'if test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real &&'
         '   mv -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real /fs/sda0/opt/conn/bin/carplay/mm-ipod &&'
@@ -610,8 +691,7 @@ function Get-RemoteUninstallCommand {
         '        ok=1'
         '    fi'
         'fi'
-        'sync'
-        'mount -ur /fs/sda0 || exit 1'
+        Get-ReadOnlyMountCommands
         'test "$ok" = 1'
     )
     return ($lines -join "`n")
@@ -620,13 +700,18 @@ function Get-RemoteUninstallCommand {
 function Invoke-InstallerAction([string]$Selected) {
     $work = Join-Path ([IO.Path]::GetTempPath()) ('cphud-' + [guid]::NewGuid().ToString('N'))
     $staged = $false
-    $steps = if ($Selected -eq 'Check') { 3 } else { 7 }
+    $steps = if ($Selected -eq 'Logs') { 2 } elseif ($Selected -eq 'Check') { 3 } else { 7 }
     try {
         New-PrivateDirectory $work
         Initialize-Connection $work
         Write-Host "`n[1/$steps] Connecting to head unit..."
         Confirm-HeadUnitConnection
         Write-Host "[1/$steps] Connecting to head unit... OK"
+        if ($Selected -eq 'Logs') {
+            Write-Host '[2/2] Downloading diagnostic logs...'
+            Save-DiagnosticLogs $work
+            return
+        }
         Write-Host "[2/$steps] Checking system compatibility..."
         if ($Selected -eq 'Install') {
             foreach ($path in $payload.Values) {
@@ -705,6 +790,7 @@ function Invoke-InstallerAction([string]$Selected) {
 
             Write-Host '[7/7] Applying and verifying files...'
             $null = Invoke-HU (Get-RemoteInstallCommand)
+            Confirm-Remount
             $staged = $false
             $null = Invoke-HU (Get-RemoteSelfTestCommand -Dir '/opt/aa-cp')
             $after = Get-InstallationState $work
@@ -723,6 +809,7 @@ function Invoke-InstallerAction([string]$Selected) {
             Write-Host '[6/7] Original stock backup verified... OK'
             Write-Host '[7/7] Restoring stock files...'
             $null = Invoke-HU (Get-RemoteUninstallCommand)
+            Confirm-Remount
             $after = Get-InstallationState $work
             if ($after.Installed) { throw 'Final stock-state verification failed.' }
             Write-Host '[7/7] Restoring stock files... OK'
@@ -748,10 +835,10 @@ if ($Action -ne 'Menu') {
 Write-Host "`nBMW CarPlay HUD Installer"
 $null = Invoke-StartupPreflight
 while ($true) {
-    Write-Host "`n1. Install / Update`n2. Uninstall`n3. Check installed version`n0. Exit`n"
+    Write-Host "`n1. Install / Update`n2. Uninstall`n3. Check installed version`n4. Download logs (read-only)`n0. Exit`n"
     $choice = Read-Host 'Select an option'
     if ($choice -eq '0') { break }
-    $selected = switch ($choice) { '1' { 'Install' } '2' { 'Uninstall' } '3' { 'Check' } }
+    $selected = switch ($choice) { '1' { 'Install' } '2' { 'Uninstall' } '3' { 'Check' } '4' { 'Logs' } }
     if (-not $selected) { Write-Host 'Choose 1, 2, 3 or 0.'; continue }
     try { Invoke-InstallerAction $selected }
     catch {

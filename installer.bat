@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title BMW CarPlay HUD Installer
+title BMW CarPlay HUD Installer - Install, Update and Download Logs
 if not exist "%~dp0tools\windows_installer.ps1" (
     echo ERROR: Required installer files are missing.
     echo Please extract ALL files from the ZIP archive to a folder before running installer.bat.

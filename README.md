@@ -65,7 +65,10 @@ When you start a CarPlay route, the HUD or cluster shows arrows, roundabouts, la
 ## Installation
 
 On Windows, download and extract **[BMW-CarPlay-HUD-Installer.zip](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/latest/download/BMW-CarPlay-HUD-Installer.zip)** and double-click **`installer.bat`**
-for **Install / Update**, **Uninstall**, or **Check installed version**.
+for **Install / Update**, **Uninstall**, **Check installed version**, or **Download logs**.
+
+To collect diagnostics after a drive, park the car and select **4. Download logs** before restarting the head unit. This works with existing installations. Review the ZIP for private information before sharing it.
+
 It transfers files over SSH without a USB drive or manually typed PowerShell commands.
 Windows PowerShell and PuTTY `plink.exe` are required; ENET and previously enabled SSH
 access are still needed.

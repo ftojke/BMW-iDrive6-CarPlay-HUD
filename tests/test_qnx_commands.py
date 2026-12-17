@@ -138,6 +138,41 @@ class QnxCommandTests(unittest.TestCase):
         self.assertFalse(self.dest.exists())
         self.assertFalse(var_data.exists())
 
+    def test_no_sync_both_actions(self):
+        (self.minbin / "sync").unlink()
+        self.stage_payload()
+        for command in (self.install_cmd, self.uninstall_cmd):
+            res = self.run_sh(command)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertNotIn("sync", res.stderr)
+        self.assertEqual((self.root / "mounts").read_text().count("-ur"), 2)
+
+    def test_sync_error_still_remounts(self):
+        self.mock("sync", "exit 1\n")
+        self.stage_payload()
+        for command in (self.install_cmd, self.uninstall_cmd):
+            self.assertNotEqual(self.run_sh(command).returncode, 0)
+        self.assertEqual((self.root / "mounts").read_text().count("-ur"), 2)
+
+    def test_hangup_after_mount(self):
+        self.stage_payload()
+        result = self.run_sh(self.install_cmd.replace("ok=0", "kill -HUP $$", 1))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("-ur", (self.root / "mounts").read_text())
+
+    def test_failed_remount_never_reports_success(self):
+        self.stage_payload()
+        for command in (self.install_cmd, self.uninstall_cmd):
+            res = self.run_sh(command, FAIL_REMOUNT="1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Read-only remount failed", res.stderr)
+
+    def test_exit_after_mount_restores_read_only(self):
+        for command in (self.install_cmd, self.uninstall_cmd):
+            res = self.run_sh(command.replace("ok=0", "exit 9", 1))
+            self.assertEqual(res.returncode, 9)
+        self.assertEqual((self.root / "mounts").read_text().count("-ur"), 2)
+
     def test_copy_failure_leaves_mm_ipod_stock_and_remounts_ro(self):
         self.stage_payload()
         res = self.run_sh(self.install_cmd, FAIL_COPY_DEST=str(self.dest / "cphud-hg"))

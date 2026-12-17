@@ -24,6 +24,7 @@
 #include "cp_bridge.h"
 #include "ident_patch.h"
 #include "../src/waze_ipc.h"
+#include "../src/cp_log.h"
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -176,46 +177,36 @@ static int cp_send5200_enabled(void) {
     return v;
 }
 
-static void log_line(const char* s) {
+static int64_t waze_monotonic_ms(void);
+
+/* Shared by the hook, debug tracing and cp_kombi.cpp. */
+void cp_main_log(const char* s) {
+    static cp_log_sink_t sink = CP_LOG_INIT;
     const char* p = getenv("NBT_CARPLAY_LOG");
     if (!p) return;
-    FILE* f = fopen(p, "a");
-    if (!f) return;
-    fprintf(f, "%s\n", s);
-    fclose(f);
+    cp_log_write(&sink, p, CP_MAIN_LOG_PATH, CP_MAIN_LOG_MAX, waze_monotonic_ms(), 0, s);
 }
 
+static void log_line(const char* s) { cp_main_log(s); }
+
 static void log_fmt(const char* fmt, ...) {
-    const char* p = getenv("NBT_CARPLAY_LOG");
     char buf[256];
     va_list ap;
-    FILE* f;
-    if (!p) return;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    f = fopen(p, "a");
-    if (!f) return;
-    fprintf(f, "%s\n", buf);
-    fclose(f);
+    cp_main_log(buf);
 }
 
 /* Per-packet / high-frequency tracing. No-op unless NBT_CARPLAY_DEBUG is set. */
 static void log_dbg(const char* fmt, ...) {
-    const char* p;
     char buf[256];
     va_list ap;
-    FILE* f;
     if (!cp_debug_on()) return;
-    p = getenv("NBT_CARPLAY_LOG");
-    if (!p) return;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    f = fopen(p, "a");
-    if (!f) return;
-    fprintf(f, "%s\n", buf);
-    fclose(f);
+    cp_main_log(buf);
 }
 
 /* ---- our GOT replacements ----------------------------------------------------------------------------- */

@@ -257,12 +257,17 @@ inline float matchGlyph(const std::vector<float>& soft, int rw,
 
 // Repair mid-word sans-serif 'I' -> 'l' misreads in street names (e.g. "BuIevar" -> "Bulevar"),
 // while preserving word-initial 'I' ("Ibarska") and uppercase acronyms/numerals ("II", "III", "A1").
+// Also strip stray snow-overlay punctuation tokens at the edges (e.g. "Bayly St W . .").
 inline void repairStreetText(std::string& s) {
     bool prev_lower = false;
     for (size_t i = 0; i < s.size(); ) {
         unsigned char c = (unsigned char)s[i];
         if (c < 0x80) {
-            if (c == 'I' && prev_lower) {
+            bool next_lower = (i + 1 < s.size()) &&
+                              ((unsigned char)s[i + 1] >= 'a' && (unsigned char)s[i + 1] <= 'z');
+            bool prev_upper = (i > 0) &&
+                              ((unsigned char)s[i - 1] >= 'A' && (unsigned char)s[i - 1] <= 'Z');
+            if (c == 'I' && (prev_lower || (prev_upper && next_lower))) {
                 s[i] = 'l';
                 prev_lower = true;
             } else {
@@ -279,6 +284,20 @@ inline void repairStreetText(std::string& s) {
             prev_lower = false;
             ++i;
             while (i < s.size() && (((unsigned char)s[i] & 0xC0) == 0x80)) ++i;
+        }
+    }
+
+    // Strip leading stray dots/spaces/dashes caused by overlay particles
+    while (!s.empty() && (s[0] == ' ' || s[0] == '.' || s[0] == ',' || s[0] == '-')) {
+        s.erase(0, 1);
+    }
+    // Strip trailing stray dots/dashes/spaces (e.g. "Bayly St W . .", "Kingston -")
+    while (!s.empty()) {
+        char last = s[s.size() - 1];
+        if (last == ' ' || last == '.' || last == ',' || last == '-') {
+            s.erase(s.size() - 1, 1);
+        } else {
+            break;
         }
     }
 }
@@ -362,19 +381,72 @@ inline std::string ocrLine(const FrameView& f, int rx0, int ry0, int rw, int rh,
 
     std::sort(ccs.begin(), ccs.end(), BoxSortX());
 
-    // Merge vertically aligned parts (dots on i/j, Serbian diacritics čćšž)
+    // Pre-estimate baseline and cap_top from tall glyph bodies so floating snow/overlay
+    // particles (typically 4..10 px round dots) can be rejected before vertical merging.
+    std::vector<int> tall_y1, tall_y0;
+    int min_tall_h = is_street ? 12 : 16;
+    for (size_t i = 0; i < ccs.size(); ++i) {
+        int gh = ccs[i].y1 - ccs[i].y0 + 1;
+        if (gh >= min_tall_h) {
+            tall_y1.push_back(ccs[i].y1);
+            tall_y0.push_back(ccs[i].y0);
+        }
+    }
+    if (tall_y1.empty()) {
+        for (size_t i = 0; i < ccs.size(); ++i) {
+            int gh = ccs[i].y1 - ccs[i].y0 + 1;
+            if (gh >= 10) {
+                tall_y1.push_back(ccs[i].y1);
+                tall_y0.push_back(ccs[i].y0);
+            }
+        }
+    }
+    float est_baseline = 0.0f, est_cap_top = 0.0f, est_cap_h = 16.0f;
+    bool has_est_line = !tall_y1.empty();
+    if (has_est_line) {
+        std::sort(tall_y1.begin(), tall_y1.end());
+        std::sort(tall_y0.begin(), tall_y0.end());
+        est_baseline = (float)tall_y1[tall_y1.size() / 2];
+        est_cap_top  = (float)tall_y0[0];
+        est_cap_h    = est_baseline - est_cap_top;
+        if (est_cap_h < 12.0f) est_cap_h = 12.0f;
+    }
+
+    // Separate main glyph bodies from small accent/punctuation/particle components.
+    // Only merge small marks strictly ABOVE a letter stem (dots on i/j, Serbian čćšž);
+    // never merge particles below a glyph or above wide distance digits.
     std::vector<Box> merged;
+    std::vector<Box> smalls;
     for (size_t i = 0; i < ccs.size(); ++i) {
         const Box& b = ccs[i];
+        int bw = b.x1 - b.x0 + 1;
+        int bh = b.y1 - b.y0 + 1;
+        if (bw <= 12 && bh <= 11) {
+            smalls.push_back(b);
+        } else {
+            merged.push_back(b);
+        }
+    }
+
+    for (size_t i = 0; i < smalls.size(); ++i) {
+        const Box& b = smalls[i];
+        int bw = b.x1 - b.x0 + 1;
+        int bh = b.y1 - b.y0 + 1;
         bool did = false;
+
+        // Try merging strictly ABOVE an existing glyph stem (dot on i/j, diacritic on čćšž)
         for (size_t j = 0; j < merged.size(); ++j) {
             Box& m = merged[j];
-            int ov = (b.x1 < m.x1 ? b.x1 : m.x1) - (b.x0 > m.x0 ? b.x0 : m.x0) + 1;
             int mw = m.x1 - m.x0 + 1;
-            int bw = b.x1 - b.x0 + 1;
+            // In distance line, only narrow 'i' in "mi" has an upper dot; never merge onto digits/wide letters
+            if (!is_street && mw > 12) continue;
+            if (b.y1 > m.y0) continue; // strictly above only (never merge snow below a glyph!)
+            int vgap = m.y0 - b.y1;
+            int max_vgap = is_street ? 6 : 8;
+            if (vgap > max_vgap) continue;
+            int ov = (b.x1 < m.x1 ? b.x1 : m.x1) - (b.x0 > m.x0 ? b.x0 : m.x0) + 1;
             int minw = mw < bw ? mw : bw;
-            int vgap = (b.y0 > m.y1) ? (b.y0 - m.y1) : ((m.y0 > b.y1) ? (m.y0 - b.y1) : 0);
-            if (ov >= (int)(0.45f * (float)minw) && vgap <= 12) {
+            if (ov >= (int)(0.50f * (float)minw)) {
                 if (b.x0 < m.x0) m.x0 = b.x0;
                 if (b.y0 < m.y0) m.y0 = b.y0;
                 if (b.x1 > m.x1) m.x1 = b.x1;
@@ -384,8 +456,20 @@ inline std::string ocrLine(const FrameView& f, int rx0, int ry0, int rw, int rh,
                 break;
             }
         }
-        if (!did) merged.push_back(b);
+        if (did) continue;
+
+        // Keep standalone small CC only if it matches real punctuation geometry (not a floating snowflake)
+        if (has_est_line) {
+            bool on_baseline = (fabsf((float)b.y1 - est_baseline) <= 5.0f) &&
+                               ((float)b.y0 >= est_baseline - 0.38f * est_cap_h);
+            bool is_hyphen = is_street && (bw >= 6 && bh <= 5 && (float)bw >= 1.6f * (float)bh) &&
+                             ((float)b.y0 >= est_cap_top + 0.25f * est_cap_h) &&
+                             ((float)b.y1 <= est_baseline - 0.15f * est_cap_h);
+            if (!on_baseline && !is_hyphen) continue;
+        }
+        merged.push_back(b);
     }
+    if (merged.empty()) return std::string();
     std::sort(merged.begin(), merged.end(), BoxSortX());
 
     // Estimate line baseline (median y1 of non-punctuation glyphs) and cap top
@@ -449,10 +533,10 @@ inline std::string ocrLine(const FrameView& f, int rx0, int ry0, int rw, int rh,
 
 // Parse OCR'd distance string ("260 m", "1,2 km", "500 ft", etc.) into KOMBI fields.
 inline bool parseDistance(const std::string& raw, std::string& dist_text, int& unit, int& dist_m) {
-    // Strip leading/trailing whitespace
+    // Strip leading/trailing whitespace and stray overlay punctuation (e.g. ". 530 m .")
     size_t s = 0, e = raw.size();
-    while (s < e && raw[s] == ' ') ++s;
-    while (e > s && raw[e - 1] == ' ') --e;
+    while (s < e && (raw[s] == ' ' || raw[s] == '.' || raw[s] == ',' || raw[s] == '-')) ++s;
+    while (e > s && (raw[e - 1] == ' ' || raw[e - 1] == '.' || raw[e - 1] == ',' || raw[e - 1] == '-')) --e;
     if (e - s < 2) return false;
     std::string t = raw.substr(s, e - s);
 
@@ -492,11 +576,11 @@ inline bool parseDistance(const std::string& raw, std::string& dist_text, int& u
     }
     if (num_s.empty() || num_s[num_s.size() - 1] == '.') return false;
 
-    // Extract unit letters
+    // Extract unit letters (ignoring stray snow dots/punctuation after the unit)
     std::string unit_s;
     for (size_t i = num_end; i < t.size(); ++i) {
         char c = t[i];
-        if (c == ' ') continue;
+        if (c == ' ' || c == '.' || c == ',' || c == '-') continue;
         if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
         unit_s += c;
     }
@@ -515,6 +599,15 @@ inline bool parseDistance(const std::string& raw, std::string& dist_text, int& u
         unit = kombi::U_MI;
     } else {
         return false;
+    }
+
+    // Waze never displays fractional metres/feet/yards; a '.' there is a snow particle on the baseline
+    if (seen_sep && (unit == kombi::U_M || unit == kombi::U_FT || unit == kombi::U_YD)) {
+        std::string clean_num;
+        for (size_t i = 0; i < num_s.size(); ++i) {
+            if (num_s[i] != '.') clean_num += num_s[i];
+        }
+        num_s = clean_num;
     }
 
     double val = atof(num_s.c_str());
@@ -1311,16 +1404,29 @@ inline bool findIconAndDistSpans(const FrameView& f, int cx, int cy, int cw, boo
     // Group active columns (>= 2 ink px) into horizontal runs, bridging <= 3 px internal gaps
     // (such as a broken vertical gap inside a gradient roundabout ring) while preserving the ~25..40 px
     // blank gutter between the turn icon and the first distance digit.
+    // Drop isolated small snow/particle runs (peak col_ink < 10 and total ink < 60 px) so a
+    // snowflake to the left of the icon or inside the gutter cannot corrupt the horizontal split.
     int max_bridge = scaleX(6, f.width);
     if (max_bridge < 3) max_bridge = 3;
-    std::vector<std::pair<int, int> > runs;
+    std::vector<std::pair<int, int> > raw_runs;
     for (int x = 0; x < sw; ++x) {
         if (col_ink[x] < 2) continue;
-        if (runs.empty() || x > runs.back().second + max_bridge) {
-            runs.push_back(std::make_pair(x, x));
+        if (raw_runs.empty() || x > raw_runs.back().second + max_bridge) {
+            raw_runs.push_back(std::make_pair(x, x));
         } else {
-            runs.back().second = x;
+            raw_runs.back().second = x;
         }
+    }
+    std::vector<std::pair<int, int> > runs;
+    for (size_t i = 0; i < raw_runs.size(); ++i) {
+        int r0 = raw_runs[i].first, r1 = raw_runs[i].second;
+        int peak = 0, tot = 0;
+        for (int x = r0; x <= r1; ++x) {
+            if (col_ink[x] > peak) peak = col_ink[x];
+            tot += col_ink[x];
+        }
+        if (peak < 10 && tot < 60) continue;
+        runs.push_back(raw_runs[i]);
     }
 
     // Find the icon run: first substantial run (>= 12 px wide, not touching right card border)

@@ -1,8 +1,36 @@
-# Installation Guide
+# Installation Guide | v0.9.1-beta
+
+## Download logs from an existing installation
+
+You can collect logs from an earlier version without updating it. After the test drive, park the vehicle. Keep the head unit on. Collect the logs before a restart.
+
+1. Connect ENET and run `BMW-CarPlay-HUD-Installer-v0.9.1-beta.exe`.
+2. Enter the head unit address, port and SSH password.
+3. Select **Download logs** and verify the SSH fingerprint.
+4. Select **Open folder** to find `CarPlay-HUD-Logs-*.zip`. Check the file count on the screen.
+5. Review the files for private information, including street names, before you share them. The installer does not send the ZIP to anyone.
+
+The ZIP includes available non-empty logs (`cphud.log`, `cphud_hg.log`, `cphud_waze.log`) and a report in `mount.txt`. The report includes only the mount entry for `/fs/sda0`. If QNX omits the flags, the mount line cannot confirm read-only mode. A mount report alone does not show navigation events.
+
+## Install or update
+
+The Windows installer includes its SSH client. After updating, use **Check version** to confirm `v0.9.1-beta`.
+
+The HUD automatically restarts each diagnostic log before the next entry would exceed its limit. The three default logs in RAM share a total budget of 640 KiB. After installation, routine log maintenance requires no manual reboot.
+
+### What to check
+
+- Start a route in Apple Maps. Check whether the HUD keeps the starting street until CarPlay changes to the first turn.
+- Compare the HUD and CarPlay near 900 ft, 500 ft and below 100 ft. Please report the app, both distances and whether the difference persists for more than one step.
+- At arrival, check whether the HUD shows the destination supplied by CarPlay.
+- If you also use Waze, check the banner with the snow overlay visible.
+
+Have a passenger record observations or review them when parked. This build has been tested in an emulator. Vehicle validation is pending.
+
 
 > **Use at your own risk.** Tested only on a BMW G30 with `NBTevo_Y21432J`.
 
-## Prerequisites (Both Methods)
+## Prerequisites
 
 1. **OBD2-to-ENET cable** connected to your laptop.
 2. **SSH access** already enabled on your NBT Evo head unit (`hu-omap`).
@@ -13,63 +41,33 @@
 
 | Method | Best For | Extra Requirements |
 |---|---|---|
-| **[Option 1: Windows Installer (`installer.bat`)](#option-1-windows-installer-installerbat---no-usb)** | Most Windows users (no USB, no manual commands) | Windows 10/11 + [PuTTY](https://www.putty.org/) (`plink.exe`) |
-| **[Option 2: Manual Installation (USB + SSH)](#option-2-manual-installation-usb--ssh)** | macOS / Linux / advanced users | FAT32/exFAT USB drive + SSH client |
+| **[Windows installer](#windows-installer)** | Most Windows users (no USB, no manual commands) | Windows 10/11 x64 |
+| **[Manual installation](#manual-installation)** | macOS / Linux / advanced users | FAT32/exFAT USB drive + SSH client |
 
 ---
 
-## Option 1: Windows Installer (`installer.bat` - No USB)
+## Windows installer
 
-> The Windows installer automates file transfer, backups, self-tests, and installation over SSH. It does **not** enable SSH or configure your Ethernet adapter. Compatibility is checked by verifying `ipod-drvr-iap2.so` (not by NBT firmware version string). Automated host tests cover its transaction and error paths; it has not yet been validated end-to-end on a real head unit.
+1. Extract `BMW-CarPlay-HUD-Installer-v0.9.1-beta.zip` and run the EXE. Park the car and keep power stable.
+2. Connect ENET, enter the address, port and SSH password, and select **Check version**. Verify the SSH fingerprint before continuing. The masked password stays in the window until cleared, the endpoint changes or the app closes.
+3. Select **Test in RAM** to verify temporary transfers, loader tests and read-only status without installation.
+4. Disconnect CarPlay before selecting **Install / Update** or **Uninstall**. Keep it disconnected throughout the operation. The EXE refuses to enable writes if the CarPlay Wi-Fi process is active or the check fails. Review the confirmation and wait for the final read-only and file checks before restarting the head unit.
+5. Use **Open folder** for activity logs and backups. Keep backups private. See [the installer guide](installer/README.md) for details.
 
-1. Download **[BMW-CarPlay-HUD-Installer.zip](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/latest/download/BMW-CarPlay-HUD-Installer.zip)** (from [Releases](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/latest)) and extract all files to a folder.
-2. Install current [PuTTY](https://www.putty.org/) (`plink.exe` with `-pwfile` support). The installer searches standard PuTTY install paths and `PATH`, or you can place `plink.exe` in `tools\`.
-3. Connect ENET, keep the car awake on a stable power supply, and disconnect/disable CarPlay on your iPhone.
-4. Double-click **`installer.bat`**. On startup it automatically checks:
-   - PuTTY `plink.exe` and all local package files,
-   - ENET / SSH reachability (`169.254.199.119:22`),
-   - SSH login (`Enter SSH password, default is ts&SK412`), `hu-omap / QNX`, CarPlay files, `ipod-drvr-iap2.so` compatibility, and whether the unit is stock or already has a version installed.
-
-   It then prints either **`Ready to install.`** (or **`Ready to install (update) or uninstall.`**) or **`Issues found:`** listing every blocker before showing the menu:
-
-   ```text
-   1. Install / Update
-   2. Uninstall
-   3. Check installed version
-   4. Download logs (read-only)
-   0. Exit
-   ```
-
-5. Choose an option:
-   - **`1. Install / Update`** - backs up originals to `p0\installer_backup_*` (current-user-only ACL), uploads and SHA-256 verifies every file, runs self-tests, activates the wrapper and `[ident]` config, and remounts `/fs/sda0` read-only.
-   - **`2. Uninstall`** - restores stock `mm-ipod` and `iap2_Wifi.cfg` and removes HUD files (`/opt/aa-cp`, `/var/opt/aa-cp`).
-   - **`3. Check installed version`** - read-only check; prints stock or the version recorded in `/opt/aa-cp/VERSION` (older manual installs show `Installed, version unknown`).
-   - **`4. Download logs`** - collects available logs from an existing installation without changing files on the head unit. Park the car and use this option before you restart the head unit. No update is required.
-6. **After an installation, update or uninstall, reboot the head unit** (hold the volume knob down for ~30 seconds), connect your iPhone, and start a route in **Apple Maps**, **Google Maps**, **Yandex Navi**, or **Waze**.
-
-### Diagnostic ZIP
-
-Option 4 saves `CarPlay-HUD-Logs-*.zip` next to `installer.bat`. It includes the available non-empty logs (`cphud.log`, `cphud_hg.log`, `cphud_waze.log`) and a collection report in `mount.txt`. If QNX omits the mount flags for `/fs/sda0`, the report shows `unknown`. Check the file count and remove private information such as street names before sharing. The installer does not upload the archive.
-
-**Notes:**
-- **SSH host key:** On each run, the installer automatically reads the connected head unit's current SSH host key for that session (so connecting to different cars or temporary SSH sessions works seamlessly without stale cached keys).
-- **Local SSH tunnel:** If using a local port forward (e.g. `127.0.0.1:6969`), select an option from the menu and enter the address, port, and SSH password.
-- **Staging & backups:** Files are staged and SHA-256 verified in RAM (`/dev/shmem`) and self-tested before `/fs/sda0` is remounted writable. Local backups are saved in `p0\installer_backup_*` (keep them private as CarPlay config may contain credentials).
-- **CLI flags (advanced):** `tools\windows_installer.ps1` also accepts `-Action Install|Uninstall|Check`, `-ComputerName`, `-Port`, `-PlinkPath`, and `-PasswordFile`.
-
----
-
-## Option 2: Manual Installation (USB + SSH)
+## Manual installation
 
 ### Step 1: Prepare the USB Drive
 
-Copy these files from this repository to the **root** of your FAT32/exFAT USB flash drive:
+Extract **`BMW-CarPlay-HUD-USB-v0.9.1-beta.zip`** and copy all six files below to the root of a FAT32 or exFAT USB drive. Keep the files from the same release together. If using the source repository, copy the two scripts from `hook/`, the three binaries from `build/` and `VERSION` from the repository root.
 
-- `build/libnbt_carplay_hud_real.so`
-- `build/cphud-waze` *(optional - required for Waze HUD/cluster support)*
-- `build/cphud-hg` *(optional - G30 High-Guidance perspective arrow & countdown progress bar within 220 m)*
-- `hook/mm-ipod-wrapper.sh`
-- `hook/iap2_ident.cfgfrag`
+- `libnbt_carplay_hud_real.so`
+- `cphud-waze`
+- `cphud-hg`
+- `mm-ipod-wrapper.sh`
+- `iap2_ident.cfgfrag`
+- `VERSION`
+
+The manual method has no automatic CarPlay check or rollback. Disconnect CarPlay first. If a command fails, stop and verify the filesystem is back in read-only mode before any further changes.
 
 Plug the USB drive into the car's USB port and **disconnect your iPhone from CarPlay** (or turn CarPlay off on the phone).
 
@@ -93,6 +91,14 @@ ls -l /mnt/
 # Replace umassXXXXX below with your actual USB folder name from ls -l /mnt/
 USB=/mnt/umassXXXXX
 
+(
+set -e
+for f in libnbt_carplay_hud_real.so cphud-waze cphud-hg mm-ipod-wrapper.sh iap2_ident.cfgfrag VERSION; do
+    test -s "$USB/$f" || exit 1
+done
+test "$(cat "$USB/VERSION")" = v0.9.1-beta || exit 1
+trap 'mount -ur /fs/sda0 || echo "READ-ONLY NOT VERIFIED"' 0
+trap 'exit 1' 1 2 15
 mount -uw /fs/sda0
 mkdir -p /fs/sda0/opt/aa-cp
 cp "$USB/libnbt_carplay_hud_real.so" /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so
@@ -102,21 +108,34 @@ cp "$USB/mm-ipod-wrapper.sh"         /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
 chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so /fs/sda0/opt/aa-cp/cphud-waze /fs/sda0/opt/aa-cp/cphud-hg /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
 
 # Self-tests (must print "QNX" + "rc=0", "cphud-waze ok" + "rc=0", and "cphud-hg ok" + "rc=0"):
-LD_PRELOAD=/opt/aa-cp/libnbt_carplay_hud.so NBT_CARPLAY_SELFTEST=1 /bin/uname && echo "rc=$?"
-/opt/aa-cp/cphud-waze --selftest && echo "rc=$?"
-/opt/aa-cp/cphud-hg --selftest && echo "rc=$?"
+LD_PRELOAD=/opt/aa-cp/libnbt_carplay_hud.so NBT_CARPLAY_SELFTEST=1 /bin/uname
+echo "rc=$?"
+/opt/aa-cp/cphud-waze --selftest
+echo "rc=$?"
+/opt/aa-cp/cphud-hg --selftest
+echo "rc=$?"
 
 # Back up stock mm-ipod and install wrapper:
-test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real || mv /fs/sda0/opt/conn/bin/carplay/mm-ipod /fs/sda0/opt/conn/bin/carplay/mm-ipod.real
-cp /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh /fs/sda0/opt/conn/bin/carplay/mm-ipod
-chmod 755 /fs/sda0/opt/conn/bin/carplay/mm-ipod
+BIN=/fs/sda0/opt/conn/bin/carplay/mm-ipod
+test -f "$BIN.real" || cp -p "$BIN" "$BIN.real"
+cp /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh "$BIN.new"
+chmod 755 "$BIN.new"
+mv -f "$BIN.new" "$BIN"
 
 # Back up iap2_Wifi.cfg and enable Route Guidance message IDs:
 CFG=/var/opt/conn/carplay/iap2_Wifi.cfg
-test -f "$CFG.orig" || cp "$CFG" "$CFG.orig"
-grep -q '^\[ident\]' "$CFG" || cat "$USB/iap2_ident.cfgfrag" >> "$CFG"
+test -f "$CFG.orig" || cp -p "$CFG" "$CFG.orig"
+if grep -q '^\[ident\]' "$CFG"; then
+    echo "Keeping existing [ident] section"
+else
+    test "$?" = 1 || exit 1
+    cat "$USB/iap2_ident.cfgfrag" >> "$CFG"
+fi
+cp "$USB/VERSION" /fs/sda0/opt/aa-cp/VERSION
 
 mount -ur /fs/sda0
+trap - 0
+)
 ```
 
 **Reboot the head unit** (hold the volume knob down for ~30 seconds), connect your iPhone, and start a route in **Apple Maps**, **Google Maps**, or **Waze**.
@@ -127,19 +146,33 @@ mount -ur /fs/sda0
 
 ### Manual Uninstall / Restore Stock
 
-To revert everything back to 100% factory stock over SSH:
+Disconnect CarPlay. Restore the original executable and the saved configuration if present.
 
 ```sh
+(
+set -e
+test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real || exit 1
+trap 'mount -ur /fs/sda0 || echo "READ-ONLY NOT VERIFIED"' 0
+trap 'exit 1' 1 2 15
 slay -s TERM -Q cphud-hg 2>/dev/null || true
 sleep 1
 slay -Q cphud-waze 2>/dev/null || true
 slay -Q cphud-hg 2>/dev/null || true
-rm -f /dev/shmem/cphud_hg.* /dev/shmem/cphud_waze.*
+rm -f /dev/shmem/cphud_hg.pid /dev/shmem/cphud_hg.ready /dev/shmem/cphud_waze.pid
 mount -uw /fs/sda0
 test -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real && mv -f /fs/sda0/opt/conn/bin/carplay/mm-ipod.real /fs/sda0/opt/conn/bin/carplay/mm-ipod
-rm -rf /fs/sda0/opt/aa-cp /var/opt/aa-cp
-test -f /var/opt/conn/carplay/iap2_Wifi.cfg.orig && cp /var/opt/conn/carplay/iap2_Wifi.cfg.orig /var/opt/conn/carplay/iap2_Wifi.cfg && rm /var/opt/conn/carplay/iap2_Wifi.cfg.orig
+for f in libnbt_carplay_hud.so cphud-waze cphud-hg mm-ipod-wrapper.sh VERSION; do
+    rm -f "/fs/sda0/opt/aa-cp/$f"
+done
+rm -f /var/opt/aa-cp/hg.off
+CFG=/var/opt/conn/carplay/iap2_Wifi.cfg
+if test -f "$CFG.orig"; then
+    cp -p "$CFG.orig" "$CFG"
+    rm "$CFG.orig"
+fi
 mount -ur /fs/sda0
+trap - 0
+)
 ```
 
 Then reboot the head unit (hold the volume knob for ~30 seconds).

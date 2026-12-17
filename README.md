@@ -1,12 +1,36 @@
-# BMW iDrive 6 (NBT Evo) - Apple CarPlay HUD and Cluster Navigation
+# BMW iDrive 6 | CarPlay navigation on the HUD and instrument cluster
 
-**Version:** `v0.9.0-beta`
+**v0.9.1-beta** for BMW NBT Evo ID6. See turns, lane guidance, distances and street names on the head-up display or digital instrument cluster while using Apple Maps, Google Maps, Yandex Navi or Waze.
 
-This software shows Apple CarPlay navigation on the Head-Up Display (HUD) or digital instrument cluster (KOMBI) in BMW NBT Evo ID6 cars.
+## Downloads
 
-When you start a CarPlay route, the HUD or cluster shows arrows, roundabouts, lanes, distance, and street names. When the route ends, the HUD or cluster clears automatically.
+| Install v0.9.1-beta | Download | What you need |
+| --- | --- | --- |
+| **1. Windows installer** | [Standalone EXE](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.exe) / [ZIP with guide](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.zip) | Windows 10/11 x64 and ENET. SSH is built in. No PuTTY or USB drive needed. |
+| **2. Manual installation** | [USB files ZIP](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-USB-v0.9.1-beta.zip) | Copy the extracted files to a USB drive, then run the [SSH instructions](install.md#manual-installation). |
 
----
+**Previous version** | [Download v0.9.0-beta Windows installer](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.0-beta/BMW-CarPlay-HUD-Installer.zip) | [Old release and source code](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/tag/v0.9.0-beta)
+
+Both methods require an ENET connection and SSH access already enabled on the head unit. **Park the car, keep power stable and disconnect CarPlay before making changes.** Read the [installation and recovery guide](install.md) first. The Windows EXE is unsigned.
+
+## What's new in v0.9.1-beta
+
+### Standalone Windows installer
+
+- Run one EXE to check compatibility, test the package in RAM, install, update, uninstall or download diagnostic logs.
+- Enter your SSH password once per session. Changing the IP address or port clears the masked password. The installer never saves it to disk.
+- Installation, updates and removal stop if CarPlay is active or the installer cannot verify its state. The check runs again just before enabling writes.
+- The installer saves a local backup, verifies staged files and attempts to roll back incomplete changes. It checks that the filesystem is read-only again before reporting success.
+- Fixed blank buttons and added a local activity log and a second way to refresh progress. The installer works without the QNX `id` and `sync` utilities.
+
+### Navigation and diagnostics
+
+- **US and UK distances** follow CarPlay's miles, feet or yards. US distances below 1,000 ft round to the nearest 50 ft, or 10 ft below 100 ft.
+- **Start On** stays visible until CarPlay advances to the next maneuver. Arrival shows the destination name or address when supplied.
+- **Waze** filters snow overlay artifacts when reading the turn banner.
+- **RAM logs** are capped at 640 KiB combined. The main and Waze logs each get 256 KiB and High-Guidance gets 128 KiB. Repeated messages are suppressed for five seconds.
+
+![Windows installer](assets/windows-installer.png)
 
 ## Features
 
@@ -56,28 +80,13 @@ When you start a CarPlay route, the HUD or cluster shows arrows, roundabouts, la
 
 **CAUTION:** YOU USE THIS SOFTWARE AT YOUR OWN RISK. DO NOT RUN COMMANDS OR CHANGE FILES UNLESS YOU ACCEPT THIS RISK. IF YOU DAMAGE THE HEAD UNIT, ONLY BMW CAN REFLASH IT. THIS SOFTWARE HAS NO WARRANTY.
 
-- I tested this software only on a BMW G30 (`NBTevo_Y21432J`) with a 6WB cluster and HUD.
+- Earlier builds were tested on a BMW G30 (`NBTevo_Y21432J`) with a 6WB cluster and HUD. The new installer still needs a full in-car test.
 - I do not support bench setups, retrofits, or other firmware versions.
 - If your head unit uses a different `ipod-drvr-iap2.so` file, the hook turns itself off and runs stock software.
 
 ---
 
-## Installation
-
-On Windows, download and extract **[BMW-CarPlay-HUD-Installer.zip](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/latest/download/BMW-CarPlay-HUD-Installer.zip)** and double-click **`installer.bat`**
-for **Install / Update**, **Uninstall**, **Check installed version**, or **Download logs**.
-
-To collect diagnostics after a drive, park the car and select **4. Download logs** before restarting the head unit. This works with existing installations. Review the ZIP for private information before sharing it.
-
-It transfers files over SSH without a USB drive or manually typed PowerShell commands.
-Windows PowerShell and PuTTY `plink.exe` are required; ENET and previously enabled SSH
-access are still needed.
-
-See **[`install.md`](install.md)** for setup, safety checks, recovery, and the alternative manual USB method.
-
----
-
-## Release Notes
+## Previous releases
 
 ### `v0.9.0-beta`
 

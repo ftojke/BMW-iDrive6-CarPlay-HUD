@@ -321,6 +321,13 @@ static void testDistanceParser() {
     CHECK(detail::parseDistance("1O0 rn", dt, u, dm));
     CHECK_STR(dt, "100"); CHECK_EQ(u, U_M); CHECK_EQ(dm, 100);
 
+    // Snow-overlay resilience: trailing dots after unit, fractional dot inside metres
+    CHECK(detail::parseDistance("530 m . .", dt, u, dm));
+    CHECK_STR(dt, "530"); CHECK_EQ(u, U_M); CHECK_EQ(dm, 530);
+
+    CHECK(detail::parseDistance("40.0 m", dt, u, dm));
+    CHECK_STR(dt, "400"); CHECK_EQ(u, U_M); CHECK_EQ(dm, 400);
+
     // Reject non-distances (music titles, calendar, garbage)
     CHECK(!detail::parseDistance("2 days into college", dt, u, dm));
     CHECK(!detail::parseDistance("Prvomajska", dt, u, dm));
@@ -453,6 +460,11 @@ static void testOcrRegressions() {
         std::string s3 = "Otona \xc5\xbd""upan\xc4\x8d""i\xc4\x8d""a uI";
         detail::repairStreetText(s3);
         CHECK_STR(s3, "Otona \xc5\xbd""upan\xc4\x8d""i\xc4\x8d""a ul");
+
+        // Uppercase + 'I' + lowercase ("CIements" -> "Clements") + trailing/leading snow dots
+        std::string s4 = ". CIements Rd W . . -";
+        detail::repairStreetText(s4);
+        CHECK_STR(s4, "Clements Rd W");
     }
 
     // 2. Footless sans-serif '1', '3', '8' recognition + no trailing spaces from noise blobs

@@ -18,6 +18,7 @@
 //     transparently to standard GS 2 arrows so navigation guidance never stops working.
 
 #include "hg_ipc.h"
+#include "cp_log.h"
 #include "hg_kombi.hpp"
 #include "hg_render.hpp"
 #include "../hook/kombi/kombi_client.hpp"
@@ -89,19 +90,9 @@ static void sleep_ms(int ms) {
 #endif
 }
 
-// Bounded RAM logger (rotates at 128 KB so /dev/shmem can never fill up).
 static void hg_log(const char* log_path, const char* msg) {
-    if (!log_path || !log_path[0] || !msg) return;
-#ifndef _WIN32
-    struct stat st;
-    if (stat(log_path, &st) == 0 && st.st_size > 131072) {
-        unlink(log_path);
-    }
-#endif
-    FILE* f = fopen(log_path, "a");
-    if (!f) return;
-    fprintf(f, "[%lld] %s\n", (long long)mono_ms(), msg);
-    fclose(f);
+    static cp_log_sink_t sink = CP_LOG_INIT;
+    cp_log_write(&sink, log_path, CP_HG_LOG_PATH, CP_HG_LOG_MAX, mono_ms(), 1, msg);
 }
 
 static bool save_ppm_from_bgra(const char* path, const uint8_t* bgra, int w, int h, int stride) {
@@ -1060,7 +1051,10 @@ public:
                 unit = last_unit_;
             } else {
                 dist = "-";
-                unit = cp::kombi::U_M;
+                if (unit != cp::kombi::U_KM && unit != cp::kombi::U_MI &&
+                    unit != cp::kombi::U_M  && unit != cp::kombi::U_YD && unit != cp::kombi::U_FT) {
+                    unit = cp::kombi::U_M;
+                }
             }
         }
         bool same_maneuver = route_shown_ && (st.direction == last_dir_) && (road == last_road_);

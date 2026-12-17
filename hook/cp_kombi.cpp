@@ -28,14 +28,8 @@
 #include <unistd.h>
 #endif
 
-static void cp_kombi_log(const char* s) {
-    const char* p = getenv("NBT_CARPLAY_LOG");
-    if (!p) return;
-    FILE* f = fopen(p, "a");
-    if (!f) return;
-    fprintf(f, "%s\n", s);
-    fclose(f);
-}
+extern "C" void cp_main_log(const char* s);
+static void cp_kombi_log(const char* s) { cp_main_log(s); }
 
 #ifdef CP_KOMBI_REAL
 // ---- real integration (vendored NBT-AAD KOMBI stack) ------------------------------------------------
@@ -412,7 +406,10 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* raw_m) {
             unit = g_lastUnit;
         } else {
             dist = "-";
-            unit = 3;   // m
+            if (unit != cp::kombi::U_KM && unit != cp::kombi::U_MI &&
+                unit != cp::kombi::U_M  && unit != cp::kombi::U_YD && unit != cp::kombi::U_FT) {
+                unit = cp::kombi::U_M;
+            }
         }
     }
 

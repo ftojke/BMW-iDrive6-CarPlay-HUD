@@ -17,7 +17,7 @@ SRC       = src
 TST       = tests
 BUILD     = build
 
-TESTS = test_iap2_rgi test_cp_maneuver_map test_cp_rgi_state test_ident_patch test_cp_bridge test_waze_banner test_hg
+TESTS = test_iap2_rgi test_cp_maneuver_map test_cp_rgi_state test_ident_patch test_cp_bridge test_waze_banner test_hg test_cp_log
 TEST_BINS = $(addprefix $(BUILD)/,$(TESTS))
 
 HEADERS = $(SRC)/iap2_rgi.hpp $(SRC)/kombi_defs.hpp $(SRC)/cp_maneuver_map.hpp $(SRC)/cp_rgi_state.hpp \
@@ -36,6 +36,9 @@ $(BUILD)/test_ident_patch: $(TST)/test_ident_patch.cpp hook/ident_patch.c hook/i
 
 $(BUILD)/test_cp_bridge: $(TST)/test_cp_bridge.cpp hook/cp_bridge.cpp $(HEADERS) $(TST)/test_util.hpp $(TST)/iap2_build.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $< hook/cp_bridge.cpp -lpthread -o $@
+
+$(BUILD)/test_cp_log: $(TST)/test_cp_log.cpp $(SRC)/cp_log.h $(TST)/test_util.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $< -lpthread -o $@
 
 $(BUILD)/%: $(TST)/%.cpp $(HEADERS) $(TST)/test_util.hpp $(TST)/iap2_build.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $< -lm -o $@

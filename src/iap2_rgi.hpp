@@ -95,6 +95,15 @@ enum RouteState {
     RS_PROCEED    = 6
 };
 
+// DistanceDisplayUnits (0x5201/0x0009, 0x5201/0x000C, 0x5202/0x0007) values.
+enum DistanceUnit {
+    DU_KM    = 0,
+    DU_MILES = 1,
+    DU_M     = 2,
+    DU_YARDS = 3,
+    DU_FEET  = 4
+};
+
 // ---- big-endian helpers ----------------------------------------------------------------------------
 inline uint16_t rdBE16(const uint8_t* p) {
     return (uint16_t)((uint16_t)p[0] << 8 | (uint16_t)p[1]);

@@ -105,6 +105,7 @@ public:
 
     RgiState()
         : cur_index_(-1), last_index_(-1), dist_m_(0), has_dist_(false),
+          unit_system_(kombi::USYS_METRIC),
           lane_index_(0), has_lane_index_(false), has_lane_showing_(false),
           lanes_within_m_(kDefaultLanesWithinM), lanes_near_(false), lanes_near_idx_(-1) {}
 
@@ -152,8 +153,7 @@ public:
         out = CpView();
         if (!guidanceOn()) return false;
         int shown_idx = -1;
-        bool skipped_start = false;
-        const CachedManeuver* man = resolveCurrentManeuver(shown_idx, skipped_start);
+        const CachedManeuver* man = resolveCurrentManeuver(shown_idx);
         if (!man || !man->present) return false;
 
         ManeuverIn mi;
@@ -169,19 +169,24 @@ public:
         out.has_exit_angle = man->has_exit_angle;
         out.exit_angle = man->exit_angle;
         out.arrival = cpIsArrival(man->type);
-        if (!man->after_road.empty()) {
+        if ((out.arrival || diag_.route_state == iap2::RS_ARRIVED) && !destination_.empty()) {
+            out.road = destination_;
+            out.road_is_fallback = false;
+        } else if (!man->after_road.empty()) {
             out.road = man->after_road;
             out.road_is_fallback = false;
         } else {
             out.road = current_road_;
             out.road_is_fallback = !current_road_.empty();
         }
-        resolveEffectiveDistance(man, skipped_start, out.has_dist, out.dist_m);
+        resolveEffectiveDistance(man, out.has_dist, out.dist_m);
         if (out.has_dist) {
             std::string text; int unit;
-            kombi::metricDisplay(out.dist_m, text, unit);
+            kombi::formatDistance(out.dist_m, unit_system_, text, unit);
             out.dist_text = text;
             out.kombi_unit = unit;
+        } else {
+            out.kombi_unit = kombi::shortUnitForSystem(unit_system_);
         }
         return true;
     }
@@ -200,12 +205,16 @@ public:
             out.has_dist = true;
             out.dist_m = dist_m_;
             std::string text; int unit;
-            kombi::metricDisplay(out.dist_m, text, unit);
+            kombi::formatDistance(out.dist_m, unit_system_, text, unit);
             out.dist_text = text;
             out.kombi_unit = unit;
+        } else {
+            out.kombi_unit = kombi::shortUnitForSystem(unit_system_);
         }
         return true;
     }
+
+    kombi::UnitSystem unitSystem() const { return unit_system_; }
 
     const RgiDiag& diag() const { return diag_; }
 
@@ -224,11 +233,10 @@ public:
         }
 
         int shown_idx = -1;
-        bool skipped_start = false;
-        const CachedManeuver* man = resolveCurrentManeuver(shown_idx, skipped_start);
+        const CachedManeuver* man = resolveCurrentManeuver(shown_idx);
         bool has_eff_dist = false;
         int64_t eff_dist_m = 0;
-        if (man) resolveEffectiveDistance(man, skipped_start, has_eff_dist, eff_dist_m);
+        if (man) resolveEffectiveDistance(man, has_eff_dist, eff_dist_m);
 
         kombi::Lanes live;
         if (has_lane_index_ && (!has_lane_showing_ || diag_.lane_showing)) {
@@ -303,10 +311,10 @@ public:
     void reset() {
         maneuvers_.clear();
         lane_sets_.clear();
-        maneuver_list_.clear();
         cur_index_ = -1;
         last_index_ = -1;
         current_road_.clear();
+        destination_.clear();
         has_dist_ = false;
         dist_m_ = 0;
         lane_index_ = 0;
@@ -461,12 +469,37 @@ private:
         }
     }
 
+    void observeIap2Unit(uint32_t du) {
+        switch (du) {
+            case iap2::DU_KM:
+            case iap2::DU_M:
+                unit_system_ = kombi::USYS_METRIC;
+                break;
+            case iap2::DU_YARDS:
+                unit_system_ = kombi::USYS_IMPERIAL_YD;
+                break;
+            case iap2::DU_FEET:
+                unit_system_ = kombi::USYS_IMPERIAL_FT;
+                break;
+            case iap2::DU_MILES:
+                // Keep UK miles+yards if already observed; otherwise default miles to US miles+feet.
+                if (unit_system_ != kombi::USYS_IMPERIAL_YD) {
+                    unit_system_ = kombi::USYS_IMPERIAL_FT;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
     void onUpdate(const uint8_t* p, size_t n) {
         diag_.n_update++;
         uint32_t u;
         if (iap2::tlvU(p, n, iap2::RGU_ROUTE_STATE, u)) diag_.route_state = (int)u;
         std::string road = iap2::tlvStr(p, n, iap2::RGU_CURRENT_ROAD);
         if (!road.empty()) current_road_ = road;
+        std::string dest = iap2::tlvStr(p, n, iap2::RGU_DESTINATION);
+        if (!dest.empty()) destination_ = dest;
         std::string src = iap2::tlvStr(p, n, iap2::RGU_SOURCE_NAME);
         if (!src.empty()) diag_.source_name = src;
         if (iap2::tlvU(p, n, iap2::RGU_SOURCE_SUPPORTS, u)) {
@@ -483,20 +516,17 @@ private:
             has_lane_showing_ = true;
             diag_.lane_showing = (u != 0);
         }
+        if (iap2::tlvU(p, n, iap2::RGU_DIST_REM_UNITS, u)) observeIap2Unit(u);
+        if (iap2::tlvU(p, n, iap2::RGU_DIST_MAN_UNITS, u)) observeIap2Unit(u);
         bool got_dist = iap2::tlvU(p, n, iap2::RGU_DIST_MANEUVER, u);
         if (got_dist) { dist_m_ = (int64_t)u; has_dist_ = true; }
-        // Current maneuver index list (0x0D): first entry is current, second is next (for start-marker skip).
+        // CarPlay's first index stays active, including Start Route, until the phone advances it.
         iap2::Tlv list;
-        if (iap2::tlvFind(p, n, iap2::RGU_MANEUVER_LIST, list)) {
-            maneuver_list_.clear();
-            for (size_t i = 0; i + 1 < list.len; i += 2)
-                maneuver_list_.push_back((int)iap2::rdBE16(list.data + i));
-            if (!maneuver_list_.empty()) {
-                int next_idx = maneuver_list_[0];
-                if (next_idx != cur_index_ && !got_dist) has_dist_ = false;
-                if (next_idx > cur_index_) markPassedManeuvers(next_idx);
-                cur_index_ = next_idx;
-            }
+        if (iap2::tlvFind(p, n, iap2::RGU_MANEUVER_LIST, list) && list.len >= 2) {
+            int next_idx = (int)iap2::rdBE16(list.data);
+            if (next_idx != cur_index_ && !got_dist) has_dist_ = false;
+            if (next_idx > cur_index_) markPassedManeuvers(next_idx);
+            cur_index_ = next_idx;
         }
     }
 
@@ -520,6 +550,7 @@ private:
         if (iap2::tlvU(p, n, iap2::RGM_DRIVING_SIDE, u)) m.driving_side = (int)u;
         if (iap2::tlvU(p, n, iap2::RGM_JUNCTION_TYPE, u)) m.junction_type = (int)u;
         if (iap2::tlvU(p, n, iap2::RGM_DIST_BETWEEN, u)) { m.has_dist_between = true; m.dist_between_m = (int64_t)u; }
+        if (iap2::tlvU(p, n, iap2::RGM_DIST_UNITS, u)) observeIap2Unit(u);
         int a;
         if (iap2::tlvI16(p, n, iap2::RGM_EXIT_ANGLE, a)) {
             m.has_exit_angle = (a >= -360 && a <= 360);
@@ -617,17 +648,10 @@ private:
         }
     }
 
-    void resolveEffectiveDistance(const CachedManeuver* man, bool skipped_start,
+    void resolveEffectiveDistance(const CachedManeuver* man,
                                   bool& out_has_dist, int64_t& out_dist_m) const {
         out_has_dist = false;
         out_dist_m = 0;
-        if (skipped_start) {
-            if (man && man->has_dist_between && man->dist_between_m > 0) {
-                out_has_dist = true;
-                out_dist_m = man->dist_between_m;
-                return;
-            }
-        }
         if (has_dist_) {
             out_has_dist = true;
             out_dist_m = dist_m_;
@@ -637,32 +661,8 @@ private:
         }
     }
 
-    const CachedManeuver* resolveCurrentManeuver(int& out_idx, bool& out_skipped_start) const {
+    const CachedManeuver* resolveCurrentManeuver(int& out_idx) const {
         out_idx = -1;
-        out_skipped_start = false;
-        if (!maneuver_list_.empty()) {
-            int idx0 = maneuver_list_[0];
-            std::map<int, CachedManeuver>::const_iterator it0 = maneuvers_.find(idx0);
-            if (it0 == maneuvers_.end() || !it0->second.present || it0->second.passed) {
-                return 0; // wait for idx0's 0x5202 rather than flashing a later or stale maneuver
-            }
-            const CachedManeuver* m0 = &it0->second;
-            // Skip start-route marker (type 11) within 30 m when the first real turn is already present.
-            if (m0->type == IM_START_ROUTE && (!has_dist_ || dist_m_ <= 30) && maneuver_list_.size() >= 2) {
-                int idx1 = maneuver_list_[1];
-                if (idx1 != idx0) {
-                    std::map<int, CachedManeuver>::const_iterator it1 = maneuvers_.find(idx1);
-                    if (it1 != maneuvers_.end() && it1->second.present && !it1->second.passed &&
-                        it1->second.type != IM_START_ROUTE) {
-                        out_idx = idx1;
-                        out_skipped_start = true;
-                        return &it1->second;
-                    }
-                }
-            }
-            out_idx = idx0;
-            return m0;
-        }
         int idx = cur_index_ >= 0 ? cur_index_ : last_index_;
         std::map<int, CachedManeuver>::const_iterator it = maneuvers_.find(idx);
         if (it != maneuvers_.end() && it->second.present && !it->second.passed) {
@@ -674,12 +674,13 @@ private:
 
     std::map<int, CachedManeuver> maneuvers_;
     std::map<int, CachedLaneSet>  lane_sets_;
-    std::vector<int> maneuver_list_;
     int cur_index_;
     int last_index_;
     std::string current_road_;
+    std::string destination_;
     int64_t dist_m_;
     bool has_dist_;
+    kombi::UnitSystem unit_system_;
     int  lane_index_;
     bool has_lane_index_;
     bool has_lane_showing_;

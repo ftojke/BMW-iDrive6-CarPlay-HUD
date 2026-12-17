@@ -16,6 +16,7 @@
 
 #include "waze_banner.hpp"
 #include "waze_ipc.h"
+#include "cp_log.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -61,11 +62,8 @@ static int64_t monotonic_ms(void) {
 }
 
 static void log_msg(const char* log_path, const char* msg) {
-    if (!log_path || !log_path[0]) return;
-    FILE* f = fopen(log_path, "a");
-    if (!f) return;
-    fprintf(f, "[%lld] %s\n", (long long)monotonic_ms(), msg);
-    fclose(f);
+    static cp_log_sink_t sink = CP_LOG_INIT;
+    cp_log_write(&sink, log_path, CP_WAZE_LOG_PATH, CP_WAZE_LOG_MAX, monotonic_ms(), 1, msg);
 }
 
 static bool read_ppm_token(FILE* f, char* out, size_t cap, int* cx, int* cy, int* fw, int* fh, bool* has_crop) {

@@ -38,7 +38,7 @@ struct RenderParams {
     bool  has_exit_angle;
     int   exit_angle;      // signed degrees (-180..+180)
     bool  arrival;
-    float bar_ratio;       // amber fill: empty at the threshold, full at the turn
+    float bar_ratio;       // remaining distance: full at the threshold, empty at the turn
 
     RenderParams()
         : direction(kombi::DIR_STRAIGHT), roundabout_exit(0),
@@ -46,13 +46,14 @@ struct RenderParams {
 };
 
 inline float turnBarFill(long distance_m, long threshold_m) {
-    if (threshold_m <= 0 || distance_m < 0 || distance_m >= threshold_m) return 0.0f;
-    return (float)(threshold_m - distance_m) / (float)threshold_m;
+    if (threshold_m <= 0 || distance_m <= 0) return 0.0f;
+    if (distance_m >= threshold_m) return 1.0f;
+    return (float)distance_m / (float)threshold_m;
 }
 
 inline float smoothTurnBar(float shown, float target, bool continuing) {
     // Snap on a new turn, a large increase in remaining distance, or either endpoint.
-    if (!continuing || shown - target > 0.15f || target == 0.0f || target == 1.0f)
+    if (!continuing || target - shown > 0.15f || target == 0.0f || target == 1.0f)
         return target;
     return shown + (target - shown) * 0.55f;
 }
@@ -871,22 +872,22 @@ inline void drawCountdownBar(Canvas& c, float bar_ratio) {
                    tk, 255, 179, 102, 0.45f, false);
     }
 
-    if (ratio <= 0.005f) return;
+    if (ratio <= 0.0f) return;
 
-    // Inner fill: bottom-anchored inside [gy+3 .. gy+gh-3]
+    // Keep the top fixed while the lower edge rises towards the turn.
     const float pad = c.S(2.6f);
     const float inner_top = (cy - hy) + pad;
     const float inner_bot = (cy + hy) - pad;
     const float max_fill_h = maxf(2.0f, inner_bot - inner_top);
     const float fill_h = maxf(c.S(2.2f), max_fill_h * ratio);
-    const float fill_top = inner_bot - fill_h;
-    const float fcy = 0.5f * (fill_top + inner_bot);
+    const float fill_bot = inner_top + fill_h;
+    const float fcy = 0.5f * (inner_top + fill_bot);
     const float fhx = maxf(1.5f, hx - pad);
     const float fhy = 0.5f * fill_h;
     const float frad = minf(c.S(2.2f), minf(fhx, fhy));
 
-    int fy0 = maxf(0.0f, floorf(fill_top - 2.0f));
-    int fy1 = minf((float)(c.h - 1), ceilf(inner_bot + 2.0f));
+    int fy0 = maxf(0.0f, floorf(inner_top - 2.0f));
+    int fy1 = minf((float)(c.h - 1), ceilf(fill_bot + 2.0f));
     for (int py = fy0; py <= fy1; ++py) {
         uint8_t* row = c.buf + py * c.stride;
         float fy = (float)py + 0.5f;
@@ -895,7 +896,7 @@ inline void drawCountdownBar(Canvas& c, float bar_ratio) {
         uint8_t gr = 255;
         uint8_t gg = (uint8_t)(104.0f + 80.0f * vt + 0.5f);
         uint8_t gb = (uint8_t)(24.0f + 53.0f * vt + 0.5f);
-        bool near_cap = fabsf(fy - fill_top) <= c.S(1.3f);
+        bool near_cap = fabsf(fy - fill_bot) <= c.S(1.3f);
 
         for (int px = ix0; px <= ix1; ++px) {
             float fx = (float)px + 0.5f;

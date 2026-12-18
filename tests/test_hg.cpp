@@ -371,40 +371,43 @@ static void test_renderer_backing_and_bar_monotonicity() {
     CHECK_EQ(row1[277 * 4 + 3], 0);
     CHECK_EQ(backing[(size_t)161 * stride + 3], 0);
 
-    // Approach from the GS 3 threshold to the turn. Check the actual fill direction.
+    // The amber segment stays at the top and drains upwards as the distance falls.
     std::vector<uint8_t> inset((size_t)277 * 160 * 4, 0);
-    CHECK(cp::hg::turnBarFill(260, 220) == 0.0f);
+    CHECK(cp::hg::turnBarFill(260, 220) == 1.0f);
     CHECK(cp::hg::turnBarFill(150, 300) == 0.5f);
     CHECK(cp::hg::turnBarFill(-1, 220) == 0.0f);
     CHECK(cp::hg::turnBarFill(0, 0) == 0.0f);
-    CHECK(cp::hg::smoothTurnBar(0.8f, 0.5f, true) == 0.5f);
+    CHECK(cp::hg::smoothTurnBar(0.2f, 0.5f, true) == 0.5f);
     CHECK(cp::hg::smoothTurnBar(0.1f, 0.5f, false) == 0.5f);
-    CHECK(cp::hg::smoothTurnBar(0.1f, 0.5f, true) > 0.1f);
-    CHECK(cp::hg::smoothTurnBar(0.1f, 0.5f, true) < 0.5f);
+    CHECK(cp::hg::smoothTurnBar(0.9f, 0.5f, true) < 0.9f);
+    CHECK(cp::hg::smoothTurnBar(0.9f, 0.5f, true) > 0.5f);
     rp.bar_ratio = cp::hg::turnBarFill(220, 220);
-    CHECK(rp.bar_ratio == 0.0f);
-    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
-    int n0 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
-
-    rp.bar_ratio = cp::hg::turnBarFill(176, 220);
-    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
-    int n20 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
-    CHECK(inset[(130 * 277 + 239) * 4 + 2] > 200); // bottom filled
-    CHECK(inset[(30 * 277 + 239) * 4 + 2] < 100);  // top still empty
-
-    rp.bar_ratio = cp::hg::turnBarFill(88, 220);
-    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
-    int n60 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
-
-    rp.bar_ratio = cp::hg::smoothTurnBar(rp.bar_ratio, cp::hg::turnBarFill(0, 220), true);
     CHECK(rp.bar_ratio == 1.0f);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
     int n100 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(130 * 277 + 239) * 4 + 2] > 200);
+
+    rp.bar_ratio = cp::hg::turnBarFill(176, 220);
+    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+    int n80 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(130 * 277 + 239) * 4 + 2] < 100);
+    CHECK(inset[(80 * 277 + 239) * 4 + 2] > 200);
+
+    rp.bar_ratio = cp::hg::turnBarFill(88, 220);
+    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+    int n40 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(80 * 277 + 239) * 4 + 2] < 100);
     CHECK(inset[(30 * 277 + 239) * 4 + 2] > 200);
 
-    CHECK(n100 > n60);
-    CHECK(n60 > n20);
-    CHECK(n20 > n0);
+    rp.bar_ratio = cp::hg::smoothTurnBar(rp.bar_ratio, cp::hg::turnBarFill(0, 220), true);
+    CHECK(rp.bar_ratio == 0.0f);
+    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+    int n0 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(30 * 277 + 239) * 4 + 2] < 100);
+
+    CHECK(n100 > n80);
+    CHECK(n80 > n40);
+    CHECK(n40 > n0);
 
     // All maneuver families draw crisp non-empty shapes
     const int dirs[] = {

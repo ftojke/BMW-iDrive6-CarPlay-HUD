@@ -507,7 +507,7 @@ static int test_auto_unit_detection() {
     CHECK_STR(v.dist_text, "1.0");
     CHECK_EQ(v.kombi_unit, kombi::U_MI);
 
-    // Below 0.095 mi in UK mode -> yards in 50 yd steps.
+    // UK distances round once in yards and retain their own switch to miles.
     {
         std::vector<uint8_t> u;
         t::u32(u, iap2::RGU_DIST_MANEUVER,  140); // 140 m = 153.1 yd -> 150 yd
@@ -517,6 +517,20 @@ static int test_auto_unit_detection() {
     CHECK(st.currentView(v));
     CHECK_STR(v.dist_text, "150");
     CHECK_EQ(v.kombi_unit, kombi::U_YD);
+
+    const struct { int metres; const char* text; } uk[] = {
+        {153, "0.1"}, {152, "150"}, {115, "150"}, {114, "100"},
+        {92, "100"}, {91, "100"}, {87, "100"}, {86, "90"},
+        {73, "80"}, {46, "50"}, {37, "40"}, {27, "30"},
+        {14, "20"}, {13, "10"}, {9, "10"}, {0, "10"}
+    };
+    for (size_t i = 0; i < sizeof(uk)/sizeof(uk[0]); ++i) {
+        feed(st, update(iap2::RS_ROUTE_SET, 0, -1, 0, uk[i].metres, 1));
+        CHECK(st.currentView(v));
+        CHECK_EQ(v.kombi_unit, uk[i].metres >= 153 ? kombi::U_MI : kombi::U_YD);
+        CHECK_STR(v.dist_text, uk[i].text);
+        CHECK_EQ(v.dist_m, uk[i].metres);
+    }
 
     // 3. Unknown unit enum value is ignored; DU_KM / DU_M switches back to metric.
     {

@@ -184,7 +184,7 @@ void cp_main_log(const char* s) {
     static cp_log_sink_t sink = CP_LOG_INIT;
     const char* p = getenv("NBT_CARPLAY_LOG");
     if (!p) return;
-    cp_log_write(&sink, p, CP_MAIN_LOG_PATH, CP_MAIN_LOG_MAX, waze_monotonic_ms(), 0, s);
+    cp_log_write(&sink, p, CP_MAIN_LOG_PATH, CP_MAIN_LOG_MAX, waze_monotonic_ms(), 1, s);
 }
 
 static void log_line(const char* s) { cp_main_log(s); }
@@ -884,7 +884,7 @@ static void cp_hook_init(void) {
      * objects are constructed (init_array order across translation units). g_state is default-constructed
      * clean by its own init_array entry, and the worker only reads it after a delay, by which point dlopen
      * has finished running every init_array entry. Touching it now null-derefs the not-yet-built std::string. */
-    log_line("cp_hook: armed for CarPlay Wi-Fi instance");
+    log_fmt("cp_hook: armed for CarPlay Wi-Fi instance pid=%ld", (long)getpid());
     log_line(cp_send5200_enabled() ? "cp_hook: mode=ACTIVE (0x5200 send + ctx seam)"
                                    : "cp_hook: mode=PASSIVE (read-only, no driver locking/send)");
     pthread_create(&H.worker, 0, worker_main, 0);
@@ -892,5 +892,9 @@ static void cp_hook_init(void) {
 
 __attribute__((destructor))
 static void cp_hook_fini(void) {
-    if (H.worker) { H.quit = 1; pthread_join(H.worker, 0); }
+    if (H.worker) {
+        log_fmt("cp_hook: unloading pid=%ld", (long)getpid());
+        H.quit = 1;
+        pthread_join(H.worker, 0);
+    }
 }

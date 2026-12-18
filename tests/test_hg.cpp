@@ -186,6 +186,23 @@ static void test_pip_setup_and_graph_patching() {
     CHECK_EQ(seen_1b, 2);
 }
 
+static void test_lane_refresh() {
+    cp::hg::LaneRefresh refresh;
+    CHECK(!refresh.due(false, 2000));
+    refresh.graphSent(true);
+    CHECK(refresh.due(true, 120));   // first tick with unchanged distance
+    CHECK(refresh.due(true, 240));   // retry if the previous send failed
+    refresh.positionSent();
+    CHECK(!refresh.due(true, 120));
+    CHECK(!refresh.due(true, 999));
+    CHECK(refresh.due(true, 1000));
+    refresh.graphSent(true);         // GS 2 -> GS 3 with lanes still visible
+    CHECK(refresh.due(true, 120));
+    refresh.graphSent(false);
+    CHECK(!refresh.due(false, 120));
+    CHECK(!refresh.due(false, 1200));
+}
+
 static void test_bmw_route_watch() {
     cp::BmwRouteWatch w;
     w.reset(1000, 2000); // stream opened at t=1000 ms, settle window 2000 ms
@@ -354,23 +371,36 @@ static void test_renderer_backing_and_bar_monotonicity() {
     CHECK_EQ(row1[277 * 4 + 3], 0);
     CHECK_EQ(backing[(size_t)161 * stride + 3], 0);
 
-    // Countdown bar must strictly drain from 100% -> 60% -> 20% -> 0%
+    // Approach from the GS 3 threshold to the turn. Check the actual fill direction.
     std::vector<uint8_t> inset((size_t)277 * 160 * 4, 0);
-    rp.bar_ratio = 1.0f;
+    CHECK(cp::hg::turnBarFill(260, 220) == 0.0f);
+    CHECK(cp::hg::turnBarFill(150, 300) == 0.5f);
+    CHECK(cp::hg::turnBarFill(-1, 220) == 0.0f);
+    CHECK(cp::hg::turnBarFill(0, 0) == 0.0f);
+    CHECK(cp::hg::smoothTurnBar(0.8f, 0.5f, true) == 0.5f);
+    CHECK(cp::hg::smoothTurnBar(0.1f, 0.5f, false) == 0.5f);
+    CHECK(cp::hg::smoothTurnBar(0.1f, 0.5f, true) > 0.1f);
+    CHECK(cp::hg::smoothTurnBar(0.1f, 0.5f, true) < 0.5f);
+    rp.bar_ratio = cp::hg::turnBarFill(220, 220);
+    CHECK(rp.bar_ratio == 0.0f);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
-    int n100 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    int n0 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
 
-    rp.bar_ratio = 0.60f;
+    rp.bar_ratio = cp::hg::turnBarFill(176, 220);
+    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+    int n20 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(130 * 277 + 239) * 4 + 2] > 200); // bottom filled
+    CHECK(inset[(30 * 277 + 239) * 4 + 2] < 100);  // top still empty
+
+    rp.bar_ratio = cp::hg::turnBarFill(88, 220);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
     int n60 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
 
-    rp.bar_ratio = 0.20f;
+    rp.bar_ratio = cp::hg::smoothTurnBar(rp.bar_ratio, cp::hg::turnBarFill(0, 220), true);
+    CHECK(rp.bar_ratio == 1.0f);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
-    int n20 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
-
-    rp.bar_ratio = 0.0f;
-    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
-    int n0 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    int n100 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(30 * 277 + 239) * 4 + 2] > 200);
 
     CHECK(n100 > n60);
     CHECK(n60 > n20);
@@ -410,6 +440,7 @@ static void test_renderer_backing_and_bar_monotonicity() {
 int main() {
     test_metadata_encoding();
     test_pip_setup_and_graph_patching();
+    test_lane_refresh();
     test_bmw_route_watch();
     test_displaysink_codec();
     test_renderer_backing_and_bar_monotonicity();

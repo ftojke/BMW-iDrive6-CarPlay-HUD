@@ -38,12 +38,24 @@ struct RenderParams {
     bool  has_exit_angle;
     int   exit_angle;      // signed degrees (-180..+180)
     bool  arrival;
-    float bar_ratio;       // 0.0f (0 m) .. 1.0f (>= threshold_m)
+    float bar_ratio;       // amber fill: empty at the threshold, full at the turn
 
     RenderParams()
         : direction(kombi::DIR_STRAIGHT), roundabout_exit(0),
-          has_exit_angle(false), exit_angle(0), arrival(false), bar_ratio(1.0f) {}
+          has_exit_angle(false), exit_angle(0), arrival(false), bar_ratio(0.0f) {}
 };
+
+inline float turnBarFill(long distance_m, long threshold_m) {
+    if (threshold_m <= 0 || distance_m < 0 || distance_m >= threshold_m) return 0.0f;
+    return (float)(threshold_m - distance_m) / (float)threshold_m;
+}
+
+inline float smoothTurnBar(float shown, float target, bool continuing) {
+    // Snap on a new turn, a large increase in remaining distance, or either endpoint.
+    if (!continuing || shown - target > 0.15f || target == 0.0f || target == 1.0f)
+        return target;
+    return shown + (target - shown) * 0.55f;
+}
 
 // Encodes the car-verified 84-byte G30 first-row BGRA metadata header (advancing 16-bit picture counter
 // + destination plane selector). Caller must pass a writable row of at least 84 bytes.

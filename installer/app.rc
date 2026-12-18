@@ -11,8 +11,8 @@ BEGIN
   BEGIN
    VALUE "FileDescription", "CarPlay HUD Installer for BMW NBT Evo"
    VALUE "ProductName", "CarPlay HUD"
-   VALUE "FileVersion", "0.9.1-beta"
-   VALUE "ProductVersion", "0.9.1-beta"
+   VALUE "FileVersion", "0.9.1-beta.issue16.1"
+   VALUE "ProductVersion", "0.9.1-beta.issue16.1"
   END
  END
  BLOCK "VarFileInfo"

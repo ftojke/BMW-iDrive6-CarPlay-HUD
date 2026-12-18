@@ -52,6 +52,19 @@ const double   kTemplateM0PosM      = 3952.0;
 const long     kDefaultHgThresholdM = 220;
 const long     kMaxGs2DistanceM     = 1500; // stays strictly below 0x22 thr[1]=3000m so GS 2 arrow stays up
 
+// KOMBI re-evaluates lanes on a position update. After a graph or PiP change,
+// send one more position on the next daemon tick, once the display has committed.
+// Only a successful send consumes the refresh. Steady lanes keep the 1 Hz cadence.
+struct LaneRefresh {
+    bool pending;
+    LaneRefresh() : pending(false) {}
+    void graphSent(bool has_lanes) { pending = has_lanes; }
+    void positionSent() { pending = false; }
+    bool due(bool has_lanes, int64_t elapsed_ms) const {
+        return has_lanes && (pending || elapsed_ms >= 1000);
+    }
+};
+
 enum SinkKind {
     SINK_UNKNOWN = 0,
     SINK_HUD     = 1,  // 277x160, selection 0 (HUD windshield plane 0)

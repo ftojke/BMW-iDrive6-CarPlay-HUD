@@ -175,42 +175,33 @@ inline void metricDisplay(int64_t m, std::string& text, int& unit) {
     unit = U_M;
 }
 
-// US imperial display from metres: >=1000 ft (305 m) -> one-decimal miles (>=0.2 mi); below that
-// feet in 10 ft steps under 100 ft, else 50 ft steps; floor 10 ft. Pure integer math
-// (1 mi = 1609.344 m, 1 ft = 0.3048 m).
-inline void imperialFeetDisplay(int64_t m, std::string& text, int& unit) {
-    if (m >= 305) {
+// Round once to the nearest 10 below 100 short units, otherwise to the nearest 50.
+// Ratios are in ten-thousandths of a metre (1 ft = 0.3048 m, 1 yd = 0.9144 m).
+inline void imperialDisplay(int64_t m, int short_unit, std::string& text, int& unit) {
+    const bool yards = short_unit == U_YD;
+    if (m >= (yards ? 153 : 305)) {
         int64_t mi_tenths = (m * 10000 + 804672) / 1609344;
         if (mi_tenths < 1) mi_tenths = 1;
         text = fmt1FromMilli(mi_tenths * 100);
         unit = U_MI;
         return;
     }
-    // Round once to the nearest display step using the exact 0.3048 m/ft ratio.
+    const int64_t ratio = yards ? 9144 : 3048;
     const int64_t scaled = (m > 0) ? m * 10000 : 0;
-    const int64_t step = (scaled < 100 * 3048) ? 10 : 50;
-    const int64_t divisor = step * 3048;
+    const int64_t step = (scaled < 100 * ratio) ? 10 : 50;
+    const int64_t divisor = step * ratio;
     int64_t r = ((scaled + divisor / 2) / divisor) * step;
     if (r < 10) r = 10;
     text = fmtInt(r);
-    unit = U_FT;
+    unit = short_unit;
 }
 
-// UK imperial display from metres: >=0.095 mi (153 m) -> one-decimal miles; below that yards
-// rounded down to 50 yd steps, floor 50 yd. Pure integer math (1 yd = 0.9144 m).
+inline void imperialFeetDisplay(int64_t m, std::string& text, int& unit) {
+    imperialDisplay(m, U_FT, text, unit);
+}
+
 inline void imperialYardsDisplay(int64_t m, std::string& text, int& unit) {
-    if (m >= 153) {
-        int64_t mi_tenths = (m * 10000 + 804672) / 1609344;
-        if (mi_tenths < 1) mi_tenths = 1;
-        text = fmt1FromMilli(mi_tenths * 100);
-        unit = U_MI;
-        return;
-    }
-    int64_t yd = (m > 0) ? ((m * 10000) / 9144) : 0;
-    int64_t r = (yd / 50) * 50;
-    if (r < 50) r = 50;
-    text = fmtInt(r);
-    unit = U_YD;
+    imperialDisplay(m, U_YD, text, unit);
 }
 
 inline void formatDistance(int64_t m, UnitSystem sys, std::string& text, int& unit) {

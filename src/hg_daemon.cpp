@@ -1011,7 +1011,7 @@ public:
           pip_attached_on_graph_(false), in_gs3_mode_(false), in_gs3_display_(false),
           gs3_exit_ms_(0),
           last_dir_(-1), last_unit_(-1), last_pos_m_(-1.0),
-          pic_seq_(0), shown_bar_(1.0f), last_posted_bar_(-1.0f),
+          pic_seq_(0), shown_bar_(0.0f), last_posted_bar_(-1.0f),
           last_post_ms_(0), last_b006_dist_ms_(0) {}
 
     ~HgRuntime() { clearRoute(); }
@@ -1078,15 +1078,8 @@ public:
         // to attach 0x02000000 so Display 1 is never blank when KOMBI switches into GS 3.
         if (want_gs3) {
             gs3_exit_ms_ = 0;
-            float target_bar = (float)st.distance_m / (float)threshold_m_;
-            if (target_bar < 0.0f) target_bar = 0.0f;
-            if (target_bar > 1.0f) target_bar = 1.0f;
-
-            if (!in_gs3_mode_ || !same_maneuver || (target_bar - shown_bar_) > 0.15f) {
-                shown_bar_ = target_bar;
-            } else {
-                shown_bar_ += (target_bar - shown_bar_) * 0.55f;
-            }
+            const float target_bar = cp::hg::turnBarFill(st.distance_m, threshold_m_);
+            shown_bar_ = cp::hg::smoothTurnBar(shown_bar_, target_bar, in_gs3_mode_ && same_maneuver);
 
             bool bar_changed = fabsf(shown_bar_ - last_posted_bar_) >= 0.004f;
             bool cadence_due = (now - last_post_ms_) >= 250;
@@ -1142,6 +1135,7 @@ public:
             if (cp::hg::buildPipToggleUpdateFrames(graph_, attach_pip, kombi_thr_m, dist, unit, pos_m, tframes) &&
                 client_.send(tframes, &detail) == nbt::kombinav::KombiClient::kOk) {
                 pip_attached_on_graph_ = attach_pip;
+                lane_refresh_.graphSent(!lanes.empty());
                 last_dist_ = dist;
                 last_unit_ = unit;
                 last_pos_m_ = pos_m;
@@ -1155,9 +1149,7 @@ public:
             blankAfterGs2Settled(now);
             bool text_same = (dist == last_dist_ && unit == last_unit_);
             bool pos_same  = fabs(pos_m - last_pos_m_) < 0.5;
-            // Refresh 0x11 route position at 1 Hz while lanes are active so G30 KOMBI keeps the lane
-            // row lit even when the car is stopped at a traffic light.
-            bool lane_keepalive_due = !lanes.empty() && (now - last_b006_dist_ms_) >= 1000;
+            bool lane_keepalive_due = lane_refresh_.due(!lanes.empty(), now - last_b006_dist_ms_);
             if (text_same && pos_same && !lane_keepalive_due) return;
             // Throttle pure sub-text position updates to 250 ms
             if (text_same && !lane_keepalive_due && (now - last_b006_dist_ms_) < 220) return;
@@ -1165,6 +1157,7 @@ public:
             std::vector<nbt::kombinav::Frame> frames;
             if (!cp::hg::buildDistanceUpdateFrames(graph_, dist, unit, pos_m, frames)) return;
             if (client_.send(frames, &detail) == nbt::kombinav::KombiClient::kOk) {
+                lane_refresh_.positionSent();
                 last_dist_ = dist;
                 last_unit_ = unit;
                 last_pos_m_ = pos_m;
@@ -1184,7 +1177,7 @@ public:
                     last_dist_ = dist;
                     last_unit_ = unit;
                     last_pos_m_ = pos_m;
-                    last_lanes_ = lanes;
+                    recordLaneGraph(lanes);
                     pip_attached_on_graph_ = attach_pip;
                     last_b006_dist_ms_ = now;
                     blankAfterGs2Settled(now);
@@ -1209,7 +1202,7 @@ public:
             last_dist_ = dist;
             last_unit_ = unit;
             last_pos_m_ = pos_m;
-            last_lanes_ = lanes;
+            recordLaneGraph(lanes);
             pip_attached_on_graph_ = attach_pip;
             last_b006_dist_ms_ = now;
             blankAfterGs2Settled(now);
@@ -1270,6 +1263,17 @@ public:
     bool isRouteShown() const { return route_shown_; }
 
 private:
+    void recordLaneGraph(const nbt::kombinav::KombiLanes& lanes) {
+        if (!lanes.empty() || !last_lanes_.empty()) {
+            char msg[80];
+            snprintf(msg, sizeof(msg), "hg: lane graph %u -> %u, GS %d",
+                     (unsigned)last_lanes_.size(), (unsigned)lanes.size(), in_gs3_mode_ ? 3 : 2);
+            hg_log(log_path_, msg);
+        }
+        last_lanes_ = lanes;
+        lane_refresh_.graphSent(!lanes.empty());
+    }
+
     // Blanks Display 1 only AFTER 0xB006 has detached 0x02000000 and KOMBI has had >= 600 ms to
     // finish transitioning back to its native GS 2 arrow (prevents any blank-arrow gap).
     void blankAfterGs2Settled(int64_t now) {
@@ -1366,6 +1370,7 @@ private:
     std::string last_road_;
     std::string last_dist_;
     nbt::kombinav::KombiLanes last_lanes_;
+    cp::hg::LaneRefresh lane_refresh_;
 
     unsigned pic_seq_;
     float shown_bar_;
@@ -1494,7 +1499,7 @@ int main(int argc, char** argv) {
         rp.direction = (argc >= 4) ? atoi(argv[3]) : (int)cp::kombi::DIR_RIGHT;
         long dm = (argc >= 5) ? atol(argv[4]) : 90L;
         rp.roundabout_exit = (argc >= 6) ? atoi(argv[5]) : 0;
-        rp.bar_ratio = (float)dm / 220.0f;
+        rp.bar_ratio = cp::hg::turnBarFill(dm, cp::hg::kDefaultHgThresholdM);
         std::vector<uint8_t> inset((size_t)277 * 160 * 4, 0);
         cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
         return save_ppm_from_bgra(argv[2], &inset[0], 277, 160, 277 * 4) ? 0 : 1;
@@ -1580,6 +1585,15 @@ int main(int argc, char** argv) {
             sleep_ms(150);
         } else {
             if (rt.isRouteShown()) {
+                if (!have) {
+                    hg_log(CP_HG_LOG_PATH, "hg: guidance state unavailable");
+                } else if (!owner_alive) {
+                    char msg[96];
+                    snprintf(msg, sizeof(msg), "hg: guidance owner pid=%ld no longer running", (long)st.owner_pid);
+                    hg_log(CP_HG_LOG_PATH, msg);
+                } else {
+                    hg_log(CP_HG_LOG_PATH, "hg: guidance cleared by owner");
+                }
                 rt.clearRoute();
             }
             sleep_ms(150);

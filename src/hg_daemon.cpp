@@ -1011,7 +1011,7 @@ public:
           pip_attached_on_graph_(false), in_gs3_mode_(false), in_gs3_display_(false),
           gs3_exit_ms_(0),
           last_dir_(-1), last_unit_(-1), last_pos_m_(-1.0),
-          pic_seq_(0), shown_bar_(0.0f), last_posted_bar_(-1.0f),
+          pic_seq_(0), last_posted_bar_(-1.0f),
           last_post_ms_(0), last_b006_dist_ms_(0) {}
 
     ~HgRuntime() { clearRoute(); }
@@ -1079,9 +1079,10 @@ public:
         if (want_gs3) {
             gs3_exit_ms_ = 0;
             const float target_bar = cp::hg::turnBarFill(st.distance_m, threshold_m_);
-            shown_bar_ = cp::hg::smoothTurnBar(shown_bar_, target_bar, in_gs3_mode_ && same_maneuver);
+            const float shown = bar_.update(target_bar, now, in_gs3_mode_ && same_maneuver);
 
-            bool bar_changed = fabsf(shown_bar_ - last_posted_bar_) >= 0.004f;
+            bool bar_changed = fabsf(shown - last_posted_bar_) >= 0.004f ||
+                               (shown != last_posted_bar_ && !bar_.moving(now));
             bool cadence_due = (now - last_post_ms_) >= 250;
             if (!in_gs3_display_ || !in_gs3_mode_ || !same_maneuver || sink_switched || bar_changed || cadence_due) {
                 cp::hg::RenderParams rp;
@@ -1090,7 +1091,7 @@ public:
                 rp.has_exit_angle  = (st.has_exit_angle != 0);
                 rp.exit_angle      = st.exit_angle;
                 rp.arrival         = (st.arrival != 0);
-                rp.bar_ratio       = shown_bar_;
+                rp.bar_ratio       = shown;
 
                 unsigned meta = (sink_.sink().kind == cp::hg::SINK_HUD)
                                     ? cp::hg::META_HUD_MAP
@@ -1104,7 +1105,7 @@ public:
                     want_gs3 = false;
                 } else {
                     in_gs3_display_ = true;
-                    last_posted_bar_ = shown_bar_;
+                    last_posted_bar_ = shown;
                     last_post_ms_ = now;
                 }
             }
@@ -1166,9 +1167,10 @@ public:
             return;
         }
 
+        const int glyph = cp::kombi::nativeManeuverGlyph(st.direction);
         if (route_shown_ && inplace_ok_) {
             std::vector<nbt::kombinav::Frame> frames;
-            if (graph_.maneuver(st.direction, road, dist, unit, frames, lp)) {
+            if (graph_.maneuver(glyph, road, dist, unit, frames, lp)) {
                 cp::hg::patchGraphForHg(graph_, frames, attach_pip, kombi_thr_m, pos_m, true);
                 nbt::kombinav::KombiClient::Result r = client_.send(frames, &detail);
                 if (r == nbt::kombinav::KombiClient::kOk) {
@@ -1193,7 +1195,7 @@ public:
         }
 
         std::vector<nbt::kombinav::Frame> frames;
-        if (!graph_.start(st.direction, road, dist, unit, frames, lp)) return;
+        if (!graph_.start(glyph, road, dist, unit, frames, lp)) return;
         cp::hg::patchGraphForHg(graph_, frames, attach_pip, kombi_thr_m, pos_m, false);
         if (client_.send(frames, &detail) == nbt::kombinav::KombiClient::kOk) {
             route_shown_ = true;
@@ -1261,6 +1263,7 @@ public:
     }
 
     bool isRouteShown() const { return route_shown_; }
+    int nextPollMs() const { return in_gs3_mode_ && bar_.moving(mono_ms()) ? 60 : 120; }
 
 private:
     void recordLaneGraph(const nbt::kombinav::KombiLanes& lanes) {
@@ -1373,7 +1376,7 @@ private:
     cp::hg::LaneRefresh lane_refresh_;
 
     unsigned pic_seq_;
-    float shown_bar_;
+    cp::hg::TurnBar bar_;
     float last_posted_bar_;
     int64_t last_post_ms_;
     int64_t last_b006_dist_ms_;
@@ -1579,7 +1582,7 @@ int main(int argc, char** argv) {
 
         if (owner_alive && st.active == CP_HG_ACTIVE_GUIDING) {
             rt.stepManeuver(st);
-            sleep_ms(120);
+            sleep_ms(rt.nextPollMs());
         } else if (have && st.active == CP_HG_ACTIVE_YIELD) {
             rt.yieldRoute();
             sleep_ms(150);

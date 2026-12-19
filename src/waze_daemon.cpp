@@ -183,8 +183,20 @@ static int read_ctl_enabled(const char* ctl_path) {
     return 1;
 }
 
-static void write_state_atomic(const cp::waze::ParsedBanner& b, int64_t now_ms) {
-    cp_waze_state_t st;
+// Left to right. '+' marks a recommended lane, e.g. S,S,+R.
+static std::string lane_signature(const cp::waze::ParsedBanner& b) {
+    static const char* const arrows[] = {"?", "S", "HL", "HR", "TL", "TR", "L", "R", "UL", "UR"};
+    std::string s;
+    for (size_t i = 0; i < b.lanes.size(); ++i) {
+        const cp::kombi::Lane& lane = b.lanes[i];
+        if (i) s += ',';
+        if (lane.kind == cp::kombi::LANE_TAKE) s += '+';
+        s += lane.arrow < sizeof(arrows) / sizeof(arrows[0]) ? arrows[lane.arrow] : "?";
+    }
+    return s.empty() ? "-" : s;
+}
+
+static void fill_state(cp_waze_state_t& st, const cp::waze::ParsedBanner& b, int64_t now_ms) {
     memset(&st, 0, sizeof(st));
     st.magic   = CP_WAZE_STATE_MAGIC;
     st.version = CP_WAZE_STATE_VERSION;
@@ -199,10 +211,23 @@ static void write_state_atomic(const cp::waze::ParsedBanner& b, int64_t now_ms) 
         st.distance_m      = b.distance_m;
         strncpy(st.dist_text, b.dist_text.c_str(), sizeof(st.dist_text) - 1);
         strncpy(st.road, b.road.c_str(), sizeof(st.road) - 1);
+        if (!b.lanes.empty() && b.lanes.size() <= CP_WAZE_MAX_LANES) {
+            st.flags |= CP_WAZE_HAS_LANES;
+            st.lane_count = (int32_t)b.lanes.size();
+            for (size_t i = 0; i < b.lanes.size(); ++i) {
+                st.lane_kind[i] = b.lanes[i].kind;
+                st.lane_arrow[i] = b.lanes[i].arrow;
+            }
+        }
     }
+}
+
+static void write_state_atomic(const cp::waze::ParsedBanner& b, int64_t now_ms) {
+    cp_waze_state_t st;
+    fill_state(st, b, now_ms);
 #ifndef _WIN32
     // Note: QNX /dev/shmem does not support rename() (returns ENOSYS). Overwriting the
-    // fixed-size 184-byte struct in place via a single pwrite() avoids truncation and
+    // fixed-size snapshot in place via a single pwrite() avoids truncation and
     // is a single procnto IPC write.
     int fd = open(CP_WAZE_STATE_PATH, O_WRONLY | O_CREAT, 0666);
     if (fd < 0) return;
@@ -432,9 +457,9 @@ public:
             had_valid_ = true;
             miss_streak_ = 0;
             char key[200];
-            snprintf(key, sizeof(key), "%d|%d|%d|%d|%d|%s",
+            snprintf(key, sizeof(key), "%d|%d|%d|%d|%d|%s|%s",
                      obs.layout, obs.direction, obs.roundabout_exit,
-                     obs.arrival ? 1 : 0, obs.unit, obs.road.c_str());
+                     obs.arrival ? 1 : 0, obs.unit, lane_signature(obs).c_str(), obs.road.c_str());
             bool key_changed = (last_key_ != key);
             bool periodic = (last_save_ms_ == 0) || ((now_ms - last_save_ms_) >= 10000);
             if (!key_changed && !periodic) return;
@@ -605,17 +630,17 @@ int main(int argc, char** argv) {
         if (dump_crop_path) {
             int x0 = (b.layout == 1) ? 876 : 110;
             int cw = (b.layout == 1) ? 564 : 560;
-            if (!save_crop_ppm(dump_crop_path, fv, x0, 0, cw, 200)) {
+            if (!save_crop_ppm(dump_crop_path, fv, x0, 0, cw, 280)) {
                 fprintf(stderr, "Failed to save crop PPM: %s\n", dump_crop_path);
                 return 3;
             }
         }
         printf("valid=1 layout=%d dir=%d(%s) rbx=%d arrival=%d dist='%s' unit=%d(%s) dist_m=%d "
-               "road='%s' dist_score=%.2f str_score=%.2f angle=%.1f\n",
+               "road='%s' dist_score=%.2f str_score=%.2f angle=%.1f lanes=%s\n",
                b.layout, b.direction, cp::kombi::directionName(b.direction),
                b.roundabout_exit, b.arrival ? 1 : 0,
                b.dist_text.c_str(), b.unit, cp::kombi::unitName(b.unit), b.distance_m,
-               b.road.c_str(), b.dist_score, b.street_score, b.icon_angle);
+               b.road.c_str(), b.dist_score, b.street_score, b.icon_angle, lane_signature(b).c_str());
         return 0;
     }
 
@@ -702,10 +727,11 @@ int main(int argc, char** argv) {
         const cp::waze::ParsedBanner& cur = tracker.update(obs, t0);
 
         char sig[256];
+        const std::string lanes = lane_signature(cur);
         if (cur.valid) {
-            snprintf(sig, sizeof(sig), "1|%d|%d|%d|%d|%s|%s",
+            snprintf(sig, sizeof(sig), "1|%d|%d|%d|%d|%s|%s|%s",
                      cur.direction, cur.roundabout_exit, cur.arrival ? 1 : 0,
-                     cur.unit, cur.dist_text.c_str(), cur.road.c_str());
+                     cur.unit, lanes.c_str(), cur.dist_text.c_str(), cur.road.c_str());
         } else {
             snprintf(sig, sizeof(sig), "0");
         }
@@ -716,10 +742,10 @@ int main(int argc, char** argv) {
             last_sig = sig;
             char msg[300];
             if (cur.valid) {
-                snprintf(msg, sizeof(msg), "banner[L%d]: %s rbx=%d %s %s road='%s' (d=%.2f s=%.2f ang=%.0f)",
+                snprintf(msg, sizeof(msg), "banner[L%d]: %s rbx=%d %s %s road='%s' (d=%.2f s=%.2f ang=%.0f) lanes=%s",
                          cur.layout, cp::kombi::directionName(cur.direction), cur.roundabout_exit,
                          cur.dist_text.c_str(), cp::kombi::unitName(cur.unit),
-                         cur.road.c_str(), cur.dist_score, cur.street_score, cur.icon_angle);
+                         cur.road.c_str(), cur.dist_score, cur.street_score, cur.icon_angle, lanes.c_str());
             } else {
                 snprintf(msg, sizeof(msg), "banner: cleared");
             }

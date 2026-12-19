@@ -350,6 +350,9 @@ func (e *engine) start(action string) error {
 	if action == "logs" {
 		return e.download()
 	}
+	if action == "waze-start" || action == "waze-stop" {
+		return e.wazeRecorder(action)
+	}
 	e.report(18, "Verifying CarPlay driver SHA-256")
 	drv, err := e.read(driver)
 	if err != nil {

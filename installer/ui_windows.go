@@ -189,6 +189,8 @@ func runAction(action, addr, password, folder string, confirm func(string) bool)
 		case 100:
 			if action == "logs" {
 				stage = "Logs saved"
+			} else if action == "waze-stop" {
+				stage = "Waze recorder stopped"
 			}
 		}
 		logStage(fmt.Sprintf("%d %s", n, stage))
@@ -219,8 +221,8 @@ func perform(action, addr, password, folder string, report func(int, string), as
 	return e.start(action)
 }
 
-var actions = map[int]string{11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram"}
-var buttons = map[int]string{11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall", 15: "Open folder", 16: "Licenses", 17: "Test in RAM"}
+var actions = map[int]string{11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram", 18: "waze-start", 19: "waze-stop"}
+var buttons = map[int]string{11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall", 15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording", 19: "Stop && download ZIP"}
 
 func (w *installerUI) busyState(b bool) {
 	w.busy = b
@@ -229,7 +231,7 @@ func (w *installerUI) busyState(b bool) {
 		enabled = 0
 	}
 	for id, h := range w.controls {
-		if id <= 14 || id == 17 {
+		if id <= 3 || actions[id] != "" {
 			u("EnableWindow", h, enabled)
 		}
 	}
@@ -358,9 +360,11 @@ func (w *installerUI) initControls() {
 		u("SendMessageW", h, 0xd3, 3, 0x50005)
 	}
 	for j, i := range []int{11, 12, 17, 13, 14} {
-		w.child(i, "BUTTON", buttons[i], 0, 0, 34+j*122, 237, 116, 43, w.small)
+		w.child(i, "BUTTON", buttons[i], 0, 0, 34+j*122, 226, 116, 34, w.small)
 	}
-	w.history = w.child(20, "EDIT", "", 0x200000|0x800|0x40|4, 0, 42, 369, 589, 144, w.mono)
+	w.child(18, "BUTTON", buttons[18], 0, 0, 310, 268, 140, 34, w.small)
+	w.child(19, "BUTTON", buttons[19], 0, 0, 456, 268, 182, 34, w.small)
+	w.history = w.child(20, "EDIT", "", 0x200000|0x800|0x40|4, 0, 42, 380, 589, 133, w.mono)
 	w.child(15, "BUTTON", buttons[15], 0, 0, 522, 531, 116, 30, w.small)
 	w.child(16, "BUTTON", buttons[16], 0, 0, 32, 531, 75, 30, w.small)
 	w.historyText = "Connect the ENET cable and enter your SSH password.\r\nStart with Check version. Use Test in RAM before installing.\r\n"
@@ -375,7 +379,7 @@ func (w *installerUI) draw(dc uintptr) {
 	label(dc, "BMW   /   NBT Evo     •     iDrive 6", box(34, 50, 410, 21), w.small, 0xbdd3ed, 36)
 	label(dc, version(), box(432, 19, 206, 24), w.medium, paper, 38)
 	label(dc, "Windows installer", box(432, 45, 206, 20), w.small, 0xbdd3ed, 38)
-	fill(dc, box(22, 101, 628, 194), paper)
+	fill(dc, box(22, 101, 628, 210), paper)
 	label(dc, "Head unit", box(34, 107, 210, 26), w.section, ink, 36)
 	label(dc, "SSH  /  root", box(440, 108, 198, 24), w.small, muted, 38)
 	for _, a := range []struct {
@@ -387,14 +391,15 @@ func (w *installerUI) draw(dc uintptr) {
 	for _, field := range []rect{box(33, 159, 203, 32), box(245, 159, 76, 32), box(331, 159, 308, 32)} {
 		fill(dc, field, 0xb9cce1)
 	}
-	label(dc, "Park the car and keep power stable. Disconnect CarPlay before making changes.", box(34, 198, 605, 24), w.small, muted, 36)
-	label(dc, "Activity", box(34, 305, 140, 32), w.section, ink, 36)
-	label(dc, w.status, box(196, 307, 442, 27), w.medium, w.color, 38)
-	fill(dc, box(34, 342, 604, 5), 0xd3deed)
+	label(dc, "Park and keep power stable. Disconnect CarPlay for installation or removal.", box(34, 196, 605, 24), w.small, muted, 36)
+	label(dc, "Waze recorder  /  Up to 60 banners", box(34, 268, 272, 34), w.small, ink, 36)
+	label(dc, "Activity", box(34, 315, 140, 32), w.section, ink, 36)
+	label(dc, w.status, box(196, 317, 442, 27), w.medium, w.color, 38)
+	fill(dc, box(34, 352, 604, 5), 0xd3deed)
 	if w.progress > 0 {
-		fill(dc, box(34, 342, w.progress*604/100, 5), w.color)
+		fill(dc, box(34, 352, w.progress*604/100, 5), w.color)
 	}
-	fill(dc, box(34, 359, 604, 162), paper)
+	fill(dc, box(34, 369, 604, 152), paper)
 	label(dc, "Backups and logs stay on this computer.", box(120, 532, 394, 28), w.small, muted, 36)
 }
 func wndproc(h uintptr, msg uint32, a, b uintptr) uintptr {

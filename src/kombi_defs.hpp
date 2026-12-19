@@ -55,6 +55,15 @@ enum Direction {
     DIR_FORK_RIGHT    = 38
 };
 
+// Use an unlabelled fork instead of the factory "OUT" glyph for ramps
+// and urban slip lanes. Keep the original direction for maneuver tracking,
+// lane recommendations and the separate High-Guidance renderer.
+inline int nativeManeuverGlyph(int direction) {
+    if (direction == DIR_HIGHWAY_OUT_L) return DIR_FORK_LEFT;
+    if (direction == DIR_HIGHWAY_OUT_R) return DIR_FORK_RIGHT;
+    return direction;
+}
+
 // KOMBI distance unit byte that follows the distance text (read off a J29 HUD by NBT-AAD):
 //   0 km, 1 mi, 3 m, 4 yd, 5 ft.
 enum Unit {

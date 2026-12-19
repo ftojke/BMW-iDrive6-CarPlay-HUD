@@ -454,7 +454,7 @@ static int waze_read_maneuver(cp_maneuver_t* out) {
     if (!f) return 0;
     n = fread(&st, 1, sizeof(st), f);
     fclose(f);
-    if (n != sizeof(st)) return 0;
+    if (n != sizeof(st) && n != CP_WAZE_BASE_SIZE) return 0;
     if (st.magic != CP_WAZE_STATE_MAGIC || st.version != CP_WAZE_STATE_VERSION) return 0;
     if (!st.valid) return 0;
     now_ms = waze_monotonic_ms();
@@ -470,6 +470,11 @@ static int waze_read_maneuver(cp_maneuver_t* out) {
     out->distance_m      = (long)st.distance_m;
     strncpy(out->dist_text, st.dist_text, sizeof(out->dist_text) - 1);
     strncpy(out->road, st.road, sizeof(out->road) - 1);
+    out->lane_count = cp_waze_lane_count(&st, n);
+    if (out->lane_count) {
+        memcpy(out->lane_kind, st.lane_kind, (size_t)out->lane_count);
+        memcpy(out->lane_arrow, st.lane_arrow, (size_t)out->lane_count);
+    }
     return 1;
 }
 

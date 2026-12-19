@@ -431,7 +431,8 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* raw_m) {
         return;
     }
 
-    if (g_shown && g_inplaceOk && g_graph->maneuver(m->direction, road, dist, unit, frames, lp)) {
+    const int glyph = cp::kombi::nativeManeuverGlyph(m->direction);
+    if (g_shown && g_inplaceOk && g_graph->maneuver(glyph, road, dist, unit, frames, lp)) {
         KombiClient::Result r = g_client->send(frames, &detail);
         if (r == KombiClient::kOk) {
             g_lastDir   = m->direction;
@@ -450,7 +451,7 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* raw_m) {
         }
     }
 
-    if (!g_graph->start(m->direction, road, dist, unit, frames, lp)) return;
+    if (!g_graph->start(glyph, road, dist, unit, frames, lp)) return;
     if (g_client->send(frames, &detail) == KombiClient::kOk) {
         g_shown     = true;
         g_lastDir   = m->direction;

@@ -16,6 +16,16 @@
 #include <unistd.h>
 #endif
 
+static void test_native_maneuver_glyph() {
+    using namespace cp::kombi;
+    for (int d = 1; d <= DIR_FORK_RIGHT; ++d) {
+        int expected = d;
+        if (d == DIR_HIGHWAY_OUT_L) expected = DIR_FORK_LEFT;
+        if (d == DIR_HIGHWAY_OUT_R) expected = DIR_FORK_RIGHT;
+        CHECK_EQ(nativeManeuverGlyph(d), expected);
+    }
+}
+
 static void test_metadata_encoding() {
     uint8_t row[128];
     memset(row, 0xCC, sizeof(row));
@@ -377,10 +387,16 @@ static void test_renderer_backing_and_bar_monotonicity() {
     CHECK(cp::hg::turnBarFill(150, 300) == 0.5f);
     CHECK(cp::hg::turnBarFill(-1, 220) == 0.0f);
     CHECK(cp::hg::turnBarFill(0, 0) == 0.0f);
-    CHECK(cp::hg::smoothTurnBar(0.2f, 0.5f, true) == 0.5f);
-    CHECK(cp::hg::smoothTurnBar(0.1f, 0.5f, false) == 0.5f);
-    CHECK(cp::hg::smoothTurnBar(0.9f, 0.5f, true) < 0.9f);
-    CHECK(cp::hg::smoothTurnBar(0.9f, 0.5f, true) > 0.5f);
+    cp::hg::TurnBar bar;
+    CHECK(bar.update(1.0f, 0, false) == 1.0f);
+    CHECK(bar.update(0.5f, 100, true) == 1.0f);
+    CHECK(bar.moving(160));
+    CHECK(bar.update(0.5f, 250, true) == 0.75f);
+    CHECK(bar.update(0.5f, 400, true) == 0.5f);
+    CHECK(!bar.moving(400));
+    CHECK(bar.update(0.5f, 5000, true) == 0.5f);
+    CHECK(bar.update(0.8f, 5100, true) == 0.8f);
+    CHECK(bar.update(0.2f, 5200, false) == 0.2f);
     rp.bar_ratio = cp::hg::turnBarFill(220, 220);
     CHECK(rp.bar_ratio == 1.0f);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
@@ -399,7 +415,7 @@ static void test_renderer_backing_and_bar_monotonicity() {
     CHECK(inset[(80 * 277 + 239) * 4 + 2] < 100);
     CHECK(inset[(30 * 277 + 239) * 4 + 2] > 200);
 
-    rp.bar_ratio = cp::hg::smoothTurnBar(rp.bar_ratio, cp::hg::turnBarFill(0, 220), true);
+    rp.bar_ratio = bar.update(cp::hg::turnBarFill(0, 220), 5300, true);
     CHECK(rp.bar_ratio == 0.0f);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
     int n0 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
@@ -408,6 +424,20 @@ static void test_renderer_backing_and_bar_monotonicity() {
     CHECK(n100 > n80);
     CHECK(n80 > n40);
     CHECK(n40 > n0);
+    for (int d = 30; d >= 1; --d) {
+        rp.bar_ratio = cp::hg::turnBarFill(d, 220);
+        cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+        CHECK(count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4) > n0);
+    }
+    rp.direction = cp::kombi::DIR_ROUNDABOUT_CCW;
+    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+    CHECK(inset[(30 * 277 + 111) * 4 + 2] < 100);
+    CHECK(inset[(82 * 277 + 143) * 4 + 2] > 200);
+    rp.has_exit_angle = true;
+    rp.exit_angle = 0;
+    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+    CHECK(inset[(30 * 277 + 111) * 4 + 2] > 200);
+    rp.has_exit_angle = false;
 
     // All maneuver families draw crisp non-empty shapes
     const int dirs[] = {
@@ -441,6 +471,7 @@ static void test_renderer_backing_and_bar_monotonicity() {
 }
 
 int main() {
+    test_native_maneuver_glyph();
     test_metadata_encoding();
     test_pip_setup_and_graph_patching();
     test_lane_refresh();

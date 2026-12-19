@@ -9,6 +9,7 @@
 
 #include "test_util.hpp"
 #include "../src/waze_banner.hpp"
+#include "../src/waze_ipc.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -100,6 +101,16 @@ static void testSyntheticIcons() {
         c.drawThickLine(26, 36, 56, 36, 3.0f, 255);
         c.drawArrowHead(68, 36, 90.0f, 14.0f, 255);
         CHECK_EQ(classifySynthetic(c), DIR_RIGHT);
+
+        // Four disconnected bright flakes used to outvote the entire arrow
+        // and produce a checkered destination flag (issue #9).
+        c.fillDisk(10, 14, 3, 230);
+        c.fillDisk(48, 12, 3, 230);
+        c.fillDisk(10, 58, 3, 230);
+        c.fillDisk(61, 68, 3, 230);
+        bool arrival = true;
+        CHECK_EQ(classifySynthetic(c, 0, &arrival), DIR_RIGHT);
+        CHECK(!arrival);
     }
     // 3. Turn LEFT (-90 deg)
     {
@@ -157,6 +168,19 @@ static void testSyntheticIcons() {
         c.drawThickLine(56, 28, 56, 62, 3.0f, 255);
         c.drawArrowHead(56, 74, 180.0f, 13.0f, 255);
         CHECK_EQ(classifySynthetic(c), DIR_UTURN_RIGHT);
+    }
+    // Compact downward exits on top of or beside the entry stem (#12).
+    for (int offset = 0; offset <= 4; offset += 4) {
+        for (int size = 0; size <= 6; size += 2) {
+            Canvas c(84,88);
+            c.drawRing(42,48,12,18,255);
+            c.drawThickLine(42+offset/2,64,42+offset/2,80,2.5f,255);
+            if (size) {
+                c.drawThickLine(42-offset,61,42-offset,79,2.5f,255);
+                c.drawArrowHead(42-offset,84,180,size,255);
+            }
+            CHECK_EQ(classifySynthetic(c), size >= 4 ? DIR_ROUNDABOUT_CCW_UTURN : DIR_ROUNDABOUT_CCW);
+        }
     }
     // 9. Roundabout straight (0 deg)
     {
@@ -336,6 +360,114 @@ static void testDistanceParser() {
     CHECK(!detail::parseDistance("", dt, u, dm));
 }
 
+static void drawLaneGrid(Canvas& c, int n, int bottom) {
+    for (int i = 1; i < n; ++i) {
+        int x = 230 + (270 * i + n / 2) / n;
+        for (int y = bottom - 10; y <= bottom; ++y) {
+            c.setPx(x, y, 140, 140, 140);
+            c.setPx(x - 1, y, 140, 140, 140);
+        }
+    }
+}
+
+static void drawLaneStraight(Canvas& c, int x, int bottom, int ink) {
+    c.drawThickLine(x, bottom - 4, x, bottom - 29, 1.9f, ink);
+    c.drawArrowHead(x, bottom - 37, 0, 9, ink);
+}
+
+static void drawLaneTurn(Canvas& c, int x, int bottom, int sign, int ink) {
+    c.drawThickLine(x, bottom - 4, x, bottom - 20, 1.9f, ink);
+    c.drawThickLine(x, bottom - 20, x + sign * 14, bottom - 20, 1.9f, ink);
+    c.drawArrowHead(x + sign * 22, bottom - 20, sign * 90, 9, ink);
+}
+
+static void testLaneReading() {
+    // Mirrored shared lanes. Only the highlighted branch should reach BMW.
+    for (int sign = -1; sign <= 1; sign += 2) {
+        Canvas c(1440, 540);
+        int y = sign < 0 ? 210 : 221;
+        int dir = sign < 0 ? DIR_LEFT : DIR_RIGHT;
+        drawLaneGrid(c, 3, y);
+        for (int i = -1; i <= 1; ++i) drawLaneStraight(c, 365 + i * 90, y, 140);
+        CHECK(detail::readLaneRow(c.view(), dir).empty());
+        drawLaneTurn(c, 365 + sign * 90, y, sign, 255);
+        Lanes expected(3, Lane(LANE_OTHER, DIR_STRAIGHT));
+        expected[1 + sign] = Lane(LANE_TAKE, dir);
+        CHECK(detail::readLaneRow(c.view(), dir) == expected);
+        CHECK(detail::readLaneRow(c.view(), sign < 0 ? DIR_RIGHT : DIR_LEFT).empty());
+        CHECK(detail::readLaneRow(c.view(), DIR_DESTINATION).empty());
+        for (int x = 355; x <= 375; ++x)
+            for (int j = y - 40; j <= y; ++j) c.setPx(x, j, 0, 0, 0);
+        CHECK(detail::readLaneRow(c.view(), dir).empty());
+    }
+
+    // Four straight lanes and two adjacent recommended lanes, including
+    // the columns that could otherwise look like a two-lane row.
+    Canvas c(1440, 540);
+    drawLaneGrid(c, 6, 221);
+    for (int i = 0; i < 6; ++i) drawLaneStraight(c, 253 + 45 * i, 221, i < 4 ? 140 : 255);
+    Lanes six(6, Lane(LANE_OTHER, DIR_STRAIGHT));
+    six[4] = six[5] = Lane(LANE_TAKE, DIR_STRAIGHT);
+    CHECK(detail::readLaneRow(c.view(), DIR_STRAIGHT) == six);
+    // Losing the divider to snow must not remove a lane.
+    c.fillDisk(320, 216, 4, 210);
+    CHECK(detail::readLaneRow(c.view(), DIR_STRAIGHT) == six);
+}
+
+static void testLaneTracking() {
+    WazeTracker tr;
+    ParsedBanner b;
+    b.valid = true; b.direction = DIR_RIGHT; b.layout = 0;
+    b.lanes.push_back(Lane(LANE_OTHER, DIR_STRAIGHT));
+    b.lanes.push_back(Lane(LANE_TAKE, DIR_RIGHT));
+    CHECK(tr.update(b, 1000).lanes.empty());
+    CHECK(tr.update(b, 1333).lanes == b.lanes);
+    b.lanes[0] = Lane(LANE_TAKE, DIR_RIGHT);
+    CHECK(tr.update(b, 1666).lanes.empty());
+    CHECK(tr.update(b, 2000).lanes == b.lanes);
+    CHECK(tr.update(ParsedBanner(), 2333).lanes.empty());
+    CHECK(tr.current().valid);
+    CHECK(tr.update(b, 2666).lanes.empty());
+    CHECK(tr.update(b, 3000).lanes == b.lanes);
+    b.layout = 1;
+    CHECK(tr.update(b, 3333).lanes.empty());
+    b.layout = 0;
+    CHECK(tr.update(b, 3666).lanes.empty());
+    CHECK(tr.update(b, 4000).lanes == b.lanes);
+    b.lanes.clear();
+    CHECK(tr.update(b, 4333).lanes.empty());
+    b.lanes.push_back(Lane(LANE_OTHER, DIR_STRAIGHT));
+    b.lanes.push_back(Lane(LANE_TAKE, DIR_RIGHT));
+    tr.update(b, 4666);
+    CHECK(tr.update(b, 7000).lanes.empty());
+    CHECK(tr.update(b, 7333).lanes == b.lanes);
+    b.direction = DIR_LEFT;
+    CHECK(tr.update(b, 7666).lanes.empty());
+    tr.reset();
+    CHECK(tr.update(b, 8000).lanes.empty());
+}
+
+static void testLaneSnapshot() {
+    cp_waze_state_t st;
+    memset(&st, 0, sizeof(st));
+    st.valid = 1;
+    st.lane_count = 2;
+    st.lane_kind[0] = LANE_OTHER; st.lane_arrow[0] = DIR_STRAIGHT;
+    st.lane_kind[1] = LANE_TAKE; st.lane_arrow[1] = DIR_RIGHT;
+    CHECK_EQ(CP_WAZE_BASE_SIZE, 184);
+    CHECK_EQ(cp_waze_lane_count(&st, sizeof(st)), 0);
+    st.flags = CP_WAZE_HAS_LANES;
+    CHECK_EQ(cp_waze_lane_count(&st, CP_WAZE_BASE_SIZE), 0);
+    CHECK_EQ(cp_waze_lane_count(&st, sizeof(st)), 2);
+    st.lane_count = 9;
+    CHECK_EQ(cp_waze_lane_count(&st, sizeof(st)), 0);
+    st.lane_count = 2;
+    st.lane_arrow[1] = DIR_DESTINATION;
+    CHECK_EQ(cp_waze_lane_count(&st, sizeof(st)), 0);
+    st.lane_arrow[1] = DIR_RIGHT; st.lane_kind[1] = LANE_OTHER;
+    CHECK_EQ(cp_waze_lane_count(&st, sizeof(st)), 0);
+}
+
 static void testTrackerStability() {
     WazeTracker tr(2, 4000);
     ParsedBanner a;
@@ -446,6 +578,38 @@ static void testRealCarCapturesIfPresent() {
 }
 
 static void testOcrRegressions() {
+    {
+        std::string s = "4o1 EAsT Kingston 1O2 East Easton O'Neil MacKenzie";
+        detail::repairStreetText(s);
+        CHECK_STR(s, "401 EAST Kingston 102 East Easton O'Neil MacKenzie");
+    }
+
+    // A wide exit plaque below the icon and distance must not join the
+    // two runs. The first digit starts left of the nominal fallback ROI.
+    {
+        Canvas c(1440, 540);
+        c.drawThickLine(164, 80, 164, 60, 3, 255);
+        c.drawThickLine(164, 60, 189, 34, 3, 255);
+        c.drawRing(233, 55, 6, 11, 255);
+        c.drawThickLine(151, 113, 249, 113, 3, 255);
+        c.drawThickLine(151, 148, 249, 148, 3, 255);
+        c.drawThickLine(151, 113, 151, 148, 3, 255);
+        c.drawThickLine(249, 113, 249, 148, 3, 255);
+        c.drawRing(183, 131, 5, 9, 255);
+        int ix, iw, dx, dw, left;
+        CHECK(detail::findIconAndDistSpans(c.view(), 122, 12, 487, true, 0, false,
+                                           ix, iw, dx, dw, left));
+        CHECK(dx > 192 && dx < 222);
+        float score;
+        CHECK(detail::ocrLine(c.view(), 142, 108, 450, 52, true, 0,
+                              kStreetTemplates, kStreetCount, true, score).empty());
+        CHECK(!detail::hasSnow(c.view(), 136, 22, 595, 169));
+        for (int y = 40; y < 46; ++y)
+            for (int x = 300; x < 450; x += 21)
+                for (int i = 0; i < 6; ++i) c.setPx(x+i, y, 212, 217, 221);
+        CHECK(detail::hasSnow(c.view(), 136, 22, 595, 169));
+    }
+
     // 1. Mid-word 'I' -> 'l' street repair (preserving word-initial 'I' & uppercase numerals/codes)
     {
         std::string s = "BuIevar mar\xc5\xa1""aIa ToIbuhina";
@@ -529,6 +693,9 @@ static void testOcrRegressions() {
 int main() {
     testSyntheticIcons();
     testDistanceParser();
+    testLaneReading();
+    testLaneTracking();
+    testLaneSnapshot();
     testTrackerStability();
     testBlankFramesRejected();
     testOcrRegressions();

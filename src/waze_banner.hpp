@@ -53,6 +53,7 @@ struct ParsedBanner {
     int  distance_m;      // approximate metres (diagnostics)
     std::string dist_text;// formatted number without unit ("260", "1.2")
     std::string road;     // UTF-8 street name ("Prvomajska")
+    kombi::Lanes lanes;    // left to right, one selected branch per lane
     float dist_score;     // average glyph NCC score [0..1]
     float street_score;   // average glyph NCC score [0..1]
     float icon_angle;     // diagnostic exit angle in degrees
@@ -96,6 +97,26 @@ struct Box {
 struct BoxSortX {
     bool operator()(const Box& a, const Box& b) const { return a.x0 < b.x0; }
 };
+
+// Sample for blue-grey snow on a black card. Rain streaks and tinted
+// transitions can cross letters too, so don't filter on saturation alone.
+inline bool hasSnow(const FrameView& f, int x0, int y0, int x1, int y1) {
+    int hits = 0;
+    for (int y = y0; y <= y1; y += 3) {
+        for (int x = x0; x <= x1; x += 3) {
+            int r, g, b;
+            pixelRGB(f, x, y, r, g, b);
+            if (r > 145 && r < 242 && r < g && g < b && b - r >= 5 && b - r <= 13) {
+                if (++hits >= 10) return true;
+            }
+        }
+    }
+    return false;
+}
+
+inline bool snowPixel(int luma, int sat) {
+    return luma < 245 && sat >= 5 && sat <= 14;
+}
 
 // Match a single cropped soft-intensity glyph against a template table.
 inline float matchGlyph(const std::vector<float>& soft, int rw,
@@ -300,13 +321,34 @@ inline void repairStreetText(std::string& s) {
             break;
         }
     }
+
+    // Waze renders compass labels in small caps. Only repair mixed case
+    // within these labels, preserving "East" and names such as "Easton".
+    for (size_t start = 0; start < s.size(); ) {
+        size_t end = s.find(' ', start);
+        if (end == std::string::npos) end = s.size();
+        std::string word = s.substr(start, end - start);
+        int capitals = 0;
+        for (size_t j = 0; j < word.size(); ++j) {
+            char c = word[j];
+            if (c >= 'A' && c <= 'Z') ++capitals;
+            if (c >= 'a' && c <= 'z') word[j] = c - 'a' + 'A';
+            // Only substitute a zero between two digits (e.g. 4o1).
+            if ((c == 'o' || c == 'O') && j > 0 && j + 1 < word.size() &&
+                word[j - 1] >= '0' && word[j - 1] <= '9' && word[j + 1] >= '0' && word[j + 1] <= '9')
+                s[start + j] = '0';
+        }
+        if (capitals >= 2 && (word == "EAST" || word == "WEST" || word == "NORTH" || word == "SOUTH"))
+            s.replace(start, word.size(), word);
+        start = end + 1;
+    }
 }
 
 // OCR a single horizontal line ROI. Returns recognized UTF-8 string and average glyph score.
 inline std::string ocrLine(const FrameView& f, int rx0, int ry0, int rw, int rh,
                            bool dark_bg, int bg,
                            const GlyphTemplate* tmpls, int tmpl_count,
-                           bool is_street, float& avg_score) {
+                           bool is_street, float& avg_score, bool snow = false) {
     avg_score = 0.0f;
     if (rw <= 4 || rh <= 4) return std::string();
     if (rx0 < 0) { rw += rx0; rx0 = 0; }
@@ -323,6 +365,7 @@ inline std::string ocrLine(const FrameView& f, int rx0, int ry0, int rw, int rh,
         for (int x = 0; x < rw; ++x) {
             int sat = 0;
             int L = pixelLumaSat(f, rx0 + x, ry0 + y, sat);
+            if (snow && snowPixel(L, sat)) continue;
             float v = dark_bg ? ((float)(L - bg) / denom) : ((float)(bg - L) / denom);
             if (v < 0.0f) v = 0.0f;
             if (v > 1.0f) v = 1.0f;
@@ -369,9 +412,6 @@ inline std::string ocrLine(const FrameView& f, int rx0, int ry0, int rw, int rh,
             if (head >= 3) {
                 int bw = bx1 - bx0 + 1;
                 int bh = by1 - by0 + 1;
-                // Skip solid road-shield boxes or card borders
-                float fill = (float)head / (float)(bw * bh);
-                if (is_street && bw > 34 && bh > 24 && fill > 0.65f) continue;
                 if (bw > rw - 6 && bh < 4) continue;
                 ccs.push_back(Box(bx0, by0, bx1, by1, (int)head));
             }
@@ -380,6 +420,27 @@ inline std::string ocrLine(const FrameView& f, int rx0, int ry0, int rw, int rh,
     if (ccs.empty()) return std::string();
 
     std::sort(ccs.begin(), ccs.end(), BoxSortX());
+
+    // Exclude the entire shield or exit plaque, including disconnected
+    // lettering and arrows inside it, before estimating the text baseline.
+    if (is_street) {
+        int shield_right = -1;
+        size_t keep = 0;
+        for (size_t i = 0; i < ccs.size(); ++i) {
+            const Box& b = ccs[i];
+            int bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1;
+            if (b.x1 <= shield_right) continue;
+            bool solid = bw > 34 && bh > 24 && b.px_count > 0.65f * bw * bh;
+            bool badge = bw >= 29 && bh >= 29 && (b.px_count > bw * bh / 2 || bw > 2 * bh);
+            if (solid || badge) {
+                shield_right = b.x1;
+                continue;
+            }
+            ccs[keep++] = b;
+        }
+        ccs.resize(keep);
+        if (ccs.empty()) return std::string();
+    }
 
     // Pre-estimate baseline and cap_top from tall glyph bodies so floating snow/overlay
     // particles (typically 4..10 px round dots) can be rejected before vertical merging.
@@ -847,6 +908,7 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
 
     // Check for checkered arrival flag: >= 4 similarly sized disconnected bright squares
     int checker_cells = 0;
+    size_t checker_ink = 0;
     size_t best_cid = 0;
     for (size_t i = 0; i < comps.size(); ++i) {
         if (comps[i].size() > comps[best_cid].size()) best_cid = i;
@@ -862,10 +924,14 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
             int cw = mx1 - mx0 + 1, ch = my1 - my0 + 1;
             float aspect = (float)cw / (float)(ch > 0 ? ch : 1);
             float fill = (float)comps[i].size() / (float)(cw * ch);
-            if (aspect >= 0.55f && aspect <= 1.85f && fill >= 0.60f) ++checker_cells;
+            if (aspect >= 0.55f && aspect <= 1.85f && fill >= 0.60f) {
+                ++checker_cells;
+                checker_ink += comps[i].size();
+            }
         }
     }
-    if (checker_cells >= 4) {
+    // Scattered snow dots around a much larger turn arrow are not a flag.
+    if (checker_cells >= 4 && checker_ink >= comps[best_cid].size()) {
         out_dir = kombi::DIR_DESTINATION;
         out_arrival = true;
         return true;
@@ -1052,6 +1118,33 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
                 out_angle = deg;
                 out_dir = angleToRoundaboutDir(deg);
                 return true;
+            }
+        }
+        // A compact downward arrow can overlap the entry stem and never reach
+        // the 13 px flare above. Require a pointed, widening tip AND shoulders
+        // wider than the shaft. A plain round-ended entry is not a U-turn.
+        if (out_rb_exit == 0 || out_rb_exit >= 4) {
+            for (int y = y1; y >= y0 + 7 && y > max_hole_cy + outer_thresh + 7; --y) {
+                for (int x = x0; x <= x1; ++x) {
+                    if (fabsf(x - max_hole_cx) > 0.32f * (y - max_hole_cy) ||
+                        !in_main[y * rw + x] || (y < y1 && in_main[(y+1) * rw + x])) continue;
+                    int width[8] = {0};
+                    for (int k = 0; k <= 7; ++k) {
+                        const uint8_t* row = &in_main[(y-k)*rw];
+                        if (!row[x]) break;
+                        int l = x, r = x;
+                        while (l > x0 && row[l-1]) --l;
+                        while (r < x1 && row[r+1]) ++r;
+                        width[k] = r-l+1;
+                        if (k == 4 && (x-l < 3 || r-x < 3)) break;
+                    }
+                    if (width[0] <= 3 && width[2] >= 3 && width[4] >= width[2]+2 &&
+                        width[7] >= 2 && width[4] >= width[7]+2) {
+                        out_angle = 180.0f;
+                        out_dir = kombi::DIR_ROUNDABOUT_CCW_UTURN;
+                        return true;
+                    }
+                }
             }
         }
         out_dir = kombi::DIR_ROUNDABOUT_CCW;
@@ -1362,9 +1455,141 @@ inline int scaleX(int x1440, int w) { return (x1440 * w + 720) / 1440; }
 inline int scaleY(int y540, int h)  { return (y540 * h + 270) / 540; }
 inline int layout_guard_left(int cx, int card_left) { return card_left > cx ? card_left + 4 : cx + 2; }
 
+// Full-screen Waze draws a centered 270 px strip. Work in 1440x540
+// coordinates so the narrow grey dividers and the arrows use the same grid.
+inline int laneInk(const FrameView& f, int x, int y) {
+    int sat;
+    int l = pixelLumaSat(f, scaleX(x, f.width), scaleY(y, f.height), sat);
+    if (sat > 5 && l < 245) return 0; // blue snow and map details
+    if (l >= 205) return kombi::LANE_TAKE;
+    return l >= 90 && l <= 170 ? kombi::LANE_OTHER : 0;
+}
+
+inline bool laneDivider(const FrameView& f, int x, int bottom) {
+    for (int dx = -2; dx <= 2; ++dx) {
+        int col = x + dx;
+        if (laneInk(f, col, bottom) != kombi::LANE_OTHER ||
+            laneInk(f, col, bottom + 1) || laneInk(f, col, bottom - 13)) continue;
+        int grey = 0;
+        for (int dy = 1; dy <= 10; ++dy)
+            if (laneInk(f, col, bottom - dy) == kombi::LANE_OTHER) ++grey;
+        if (grey >= 8) return true;
+    }
+    return false;
+}
+
+inline bool readLaneArrow(const FrameView& f, int center, int bottom, int half_width,
+                          kombi::Lane& lane) {
+    // The stem sits a few pixels off center on bent arrows. Its colour
+    // selects the branch to follow when a lane has two arrowheads.
+    int xsum = 0, columns = 0, white_cols = 0;
+    for (int dx = -7; dx <= 7; ++dx) {
+        int bright = 0, grey = 0;
+        for (int dy = 4; dy <= 13; ++dy) {
+            int ink = laneInk(f, center + dx, bottom - dy);
+            if (ink == kombi::LANE_TAKE) ++bright;
+            if (ink == kombi::LANE_OTHER) ++grey;
+        }
+        if (bright < 7 && grey < 6) continue;
+        if (bright >= 7) ++white_cols;
+        xsum += center + dx;
+        ++columns;
+    }
+    if (columns < 2 || columns > 6 || white_cols == 1) return false;
+    int kind = white_cols >= 2 ? kombi::LANE_TAKE : kombi::LANE_OTHER;
+    int stem = (xsum + columns / 2) / columns;
+    int left = 0, right = 0, up = 0, area = 0;
+    int inner_left = 0, inner_right = 0;
+    for (int dy = 12; dy <= 39; ++dy) {
+        for (int dx = -22; dx <= 22; ++dx) {
+            if (abs(stem + dx - center) >= half_width ||
+                laneInk(f, stem + dx, bottom - dy) != kind) continue;
+            ++area;
+            if (dx <= -10) ++left;
+            if (dx >= 10) ++right;
+            if (abs(dx) <= 6 && dy >= 27) ++up;
+            if (dx >= 4 && dx <= 7) ++inner_right;
+            if (dx <= -4 && dx >= -7) ++inner_left;
+        }
+    }
+    if (area < 105 || area > 290) return false;
+    int arrow;
+    // A diagonal head reaches back towards the stem. A square turn
+    // has only a thin horizontal stroke there.
+    if (left >= 38 && right < 20)
+        arrow = inner_left >= 30 ? kombi::DIR_HALF_LEFT : kombi::DIR_LEFT;
+    else if (right >= 38 && left < 20)
+        arrow = inner_right >= 30 ? kombi::DIR_HALF_RIGHT : kombi::DIR_RIGHT;
+    else if (left < 20 && right < 20 && up >= 55)
+        arrow = kombi::DIR_STRAIGHT;
+    else return false;
+    lane = kombi::Lane((uint8_t)kind, (uint8_t)arrow);
+    return true;
+}
+
+inline int laneSide(int d) {
+    switch (d) {
+    case kombi::DIR_LEFT: case kombi::DIR_HALF_LEFT: case kombi::DIR_TIGHT_LEFT:
+    case kombi::DIR_FORK_LEFT: case kombi::DIR_HIGHWAY_OUT_L: return -1;
+    case kombi::DIR_RIGHT: case kombi::DIR_HALF_RIGHT: case kombi::DIR_TIGHT_RIGHT:
+    case kombi::DIR_FORK_RIGHT: case kombi::DIR_HIGHWAY_OUT_R: return 1;
+    case kombi::DIR_STRAIGHT: return 0;
+    default: return 2;
+    }
+}
+
+inline kombi::Lanes readLaneRow(const FrameView& f, int direction) {
+    kombi::Lanes result;
+    int side = laneSide(direction);
+    if (side == 2) return result;
+    const int x0 = 230, width = 270;
+    // The row moves vertically with wrapped names and the next-turn panel.
+    // Require a complete row, even when one divider is obscured by snow.
+    for (int bottom = 197; bottom <= 268; ++bottom) {
+        for (int n = 2; n <= (int)kombi::LANE_MAX; ++n) {
+            int missing = 0, allowed = n >= 5 ? 1 : 0;
+            for (int j = 1; j < n; ++j) {
+                if (!laneDivider(f, x0 + (width * j + n / 2) / n, bottom) &&
+                    ++missing > allowed) break;
+            }
+            if (missing > allowed) continue;
+            // Do not collapse a wider row into a subset (e.g. 6 lanes
+            // into 2) or read the map underneath a short card.
+            int dark = 0;
+            bool extra = false;
+            for (int x = x0; x < x0 + width; x += 3) {
+                int sat;
+                if (pixelLumaSat(f, scaleX(x, f.width), scaleY(bottom + 6, f.height), sat) < 30) ++dark;
+                int offset = ((x - x0) * n) % width;
+                if (offset > 5 * n && offset < width - 5 * n && laneDivider(f, x, bottom)) {
+                    extra = true;
+                    break;
+                }
+            }
+            if (extra || dark < 75) continue;
+            kombi::Lanes row;
+            int take = 0;
+            for (int i = 0; i < n; ++i) {
+                int cx = x0 + (width * (2 * i + 1) + n) / (2 * n);
+                kombi::Lane lane;
+                if (!readLaneArrow(f, cx, bottom, width / (2 * n), lane)) break;
+                if (lane.kind == kombi::LANE_TAKE) {
+                    if (laneSide(lane.arrow) != side) break;
+                    ++take;
+                }
+                row.push_back(lane);
+            }
+            if ((int)row.size() != n || !take) continue;
+            if (!result.empty() && result != row) return kombi::Lanes();
+            result.swap(row);
+        }
+    }
+    return result;
+}
+
 // Locate the dynamic horizontal split between the turn icon and the leading distance digit
 // across a wide top-band scan so Waze's +/-60 px horizontal slide transitions never clip digits or icons.
-inline bool findIconAndDistSpans(const FrameView& f, int cx, int cy, int cw, bool dark_bg, int bg,
+inline bool findIconAndDistSpans(const FrameView& f, int cx, int cy, int cw, bool dark_bg, int bg, bool snow,
                                  int& irx, int& irw, int& drx, int& drw, int& content_left) {
     // Detect actual left card edge along the icon/distance midline so a sliding L0 black card
     // never scans bright map pixels to the left of the card (e.g. 002_L0 at card_x=179).
@@ -1382,7 +1607,9 @@ inline bool findIconAndDistSpans(const FrameView& f, int cx, int cy, int cw, boo
     int scan_x0 = card_left + scaleX(6, f.width);
     int scan_x1 = cx + cw - scaleX(14, f.width);
     int scan_y0 = cy + scaleY(18, f.height);
-    int scan_y1 = cy + scaleY(100, f.height);
+    // On solid cards the shield can start at y=110, bridging the entire
+    // icon/distance gutter and forcing a fallback that clips the first digit.
+    int scan_y1 = cy + scaleY(dark_bg && bg < 10 ? 96 : 100, f.height);
     if (scan_x0 < 0) scan_x0 = 0;
     if (scan_y0 < 0) scan_y0 = 0;
     if (scan_x1 > f.width) scan_x1 = f.width;
@@ -1396,6 +1623,7 @@ inline bool findIconAndDistSpans(const FrameView& f, int cx, int cy, int cw, boo
         for (int x = 0; x < sw; ++x) {
             int sat = 0;
             int L = pixelLumaSat(f, scan_x0 + x, y, sat);
+            if (snow && snowPixel(L, sat)) continue;
             float v = dark_bg ? ((float)(L - bg) / denom) : ((float)(bg - L) / denom);
             if (v > 0.36f && sat < 85) ++col_ink[x];
         }
@@ -1529,7 +1757,8 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
 
     // Dynamically locate icon & distance X spans (handles horizontal slide-in/out animations cleanly)
     int irx = 0, irw = 0, drx = 0, drw = 0, content_left = 0;
-    if (!findIconAndDistSpans(f, cx, cy, cw, dark_bg, bg, irx, irw, drx, drw, content_left)) {
+    bool snow = layout == 0 && bg < 10 && hasSnow(f, sx0, sy0, sx1, sy1);
+    if (!findIconAndDistSpans(f, cx, cy, cw, dark_bg, bg, snow, irx, irw, drx, drw, content_left)) {
         return false;
     }
 
@@ -1538,7 +1767,7 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
     int drh = scaleY(68, f.height);
     float dist_sc = 0.0f;
     std::string raw_dist = ocrLine(f, drx, dry, drw, drh, dark_bg, bg,
-                                   kDistTemplates, kDistCount, false, dist_sc);
+                                   kDistTemplates, kDistCount, false, dist_sc, snow);
     std::string dist_text;
     int unit = kombi::U_M;
     int dist_m = 0;
@@ -1548,7 +1777,7 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
 
     // 2. Classify turn icon
     int iry = cy + scaleY(18, f.height);
-    int irh = scaleY(88, f.height);
+    int irh = scaleY(layout == 0 ? 78 : 88, f.height);
     int dir = kombi::DIR_STRAIGHT;
     int rb_exit = 0;
     bool arrival = false;
@@ -1559,14 +1788,15 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
 
     // 3. OCR street line 1 (and optional wrapped line 2 on taller full-screen banners)
     int srx = content_left;
-    int sry = cy + scaleY(104, f.height);
+    // With lanes visible the first street line can move up by eight pixels.
+    int sry = cy + scaleY(layout == 0 ? 96 : 104, f.height);
     int srw = (cx + cw - scaleX(16, f.width)) - srx;
-    int srh = scaleY(44, f.height);
+    int srh = scaleY(layout == 0 ? 52 : 44, f.height);
     float str_sc = 0.0f;
     std::string road;
     if (srw > scaleX(60, f.width)) {
         road = ocrLine(f, srx, sry, srw, srh, dark_bg, bg,
-                       kStreetTemplates, kStreetCount, true, str_sc);
+                       kStreetTemplates, kStreetCount, true, str_sc, snow);
         if (str_sc < 0.58f) {
             road.clear();
         } else if (layout == 0) {
@@ -1585,7 +1815,7 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
                 if (tot2 > 0 && (float)dark2 >= 0.65f * (float)tot2) {
                     float sc2 = 0.0f;
                     std::string road2 = ocrLine(f, srx, y_line2, srw, h_line2, dark_bg, bg,
-                                                kStreetTemplates, kStreetCount, true, sc2);
+                                                kStreetTemplates, kStreetCount, true, sc2, snow);
                     if (!road2.empty() && sc2 >= 0.62f) {
                         road += ' ';
                         road += road2;
@@ -1608,6 +1838,7 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
     out.dist_score = dist_sc;
     out.street_score = str_sc;
     out.icon_angle = angle;
+    if (layout == 0 && !arrival) out.lanes = readLaneRow(f, dir);
     return true;
 }
 
@@ -1655,6 +1886,7 @@ public:
 
     void reset() {
         cand_dir_ = -1; cand_rb_ = 0; cand_arr_ = false; cand_count_ = 0;
+        pending_lanes_.clear();
         cand_road_.clear(); cand_road_count_ = 0;
         last_seen_ms_ = 0;
         last_nonzero_dist_ms_ = 0;
@@ -1666,6 +1898,8 @@ public:
     const ParsedBanner& update(const ParsedBanner& obs, int64_t now_ms) {
         if (!obs.valid) {
             cand_count_ = 0;
+            pending_lanes_.clear();
+            cur_.lanes.clear();
             if (active_ && (now_ms - last_seen_ms_) >= hold_ms_) {
                 active_ = false;
                 cur_ = ParsedBanner();
@@ -1673,6 +1907,15 @@ public:
             return cur_;
         }
 
+        // Unlike the street, never hold a lane recommendation over a
+        // missing row, layout switch or maneuver change. Confirm twice.
+        bool have_row = obs.layout == 0 && !obs.arrival && !obs.lanes.empty();
+        bool confirmed = have_row && cand_dir_ == obs.direction &&
+                         cand_rb_ == obs.roundabout_exit && cand_arr_ == obs.arrival &&
+                         now_ms - last_seen_ms_ <= 1500 && pending_lanes_ == obs.lanes;
+        if (have_row) pending_lanes_ = obs.lanes;
+        else pending_lanes_.clear();
+        if (!confirmed) cur_.lanes.clear();
         last_seen_ms_ = now_ms;
 
         bool same_active = active_ &&
@@ -1680,6 +1923,7 @@ public:
                            obs.roundabout_exit == cur_.roundabout_exit &&
                            obs.arrival == cur_.arrival;
         if (same_active) {
+            if (confirmed) cur_.lanes = obs.lanes;
             cand_dir_ = obs.direction;
             cand_rb_ = obs.roundabout_exit;
             cand_arr_ = obs.arrival;
@@ -1741,6 +1985,7 @@ public:
             bool was_active = active_;
             active_ = true;
             cur_ = obs;
+            if (!confirmed) cur_.lanes.clear();
             cand_road_.clear();
             cand_road_count_ = 0;
             if (obs.distance_m > 0) last_nonzero_dist_ms_ = now_ms;
@@ -1761,6 +2006,7 @@ private:
     int cand_rb_;
     bool cand_arr_;
     int cand_count_;
+    kombi::Lanes pending_lanes_;
     std::string cand_road_;
     int cand_road_count_;
     int64_t last_seen_ms_;

@@ -51,12 +51,30 @@ inline float turnBarFill(long distance_m, long threshold_m) {
     return (float)distance_m / (float)threshold_m;
 }
 
-inline float smoothTurnBar(float shown, float target, bool continuing) {
-    // Snap on a new turn, a large increase in remaining distance, or either endpoint.
-    if (!continuing || target - shown > 0.15f || target == 0.0f || target == 1.0f)
-        return target;
-    return shown + (target - shown) * 0.55f;
-}
+// Interpolate only between observed distances. Never extrapolate past the last
+// reading while stopped or waiting for the next Waze frame.
+class TurnBar {
+    float from_, target_;
+    int64_t start_;
+    float value(int64_t now) const {
+        if (now < start_ || now - start_ >= 300) return target_;
+        return from_ + (target_ - from_) * ((now - start_) / 300.0f);
+    }
+public:
+    TurnBar() : from_(0), target_(0), start_(0) {}
+    float update(float target, int64_t now, bool continuing) {
+        if (!continuing || target > target_ || target == 0.0f) {
+            from_ = target_ = target;
+            start_ = now;
+        } else if (target < target_) {
+            from_ = value(now);
+            target_ = target;
+            start_ = now;
+        }
+        return value(now);
+    }
+    bool moving(int64_t now) const { return value(now) != target_; }
+};
 
 // Encodes the car-verified 84-byte G30 first-row BGRA metadata header (advancing 16-bit picture counter
 // + destination plane selector). Caller must pass a writable row of at least 84 bytes.
@@ -509,6 +527,14 @@ inline void drawRoundabout(Canvas& c, const RenderParams& p) {
                ring, 115, 195, 240, 0.34f, false);
 
     bool cw = (p.direction == kombi::DIR_ROUNDABOUT_CW);
+    // A generic ring without a known exit must not look like a straight instruction.
+    if ((cw || p.direction == kombi::DIR_ROUNDABOUT_CCW) && p.roundabout_exit <= 0 &&
+        (!p.has_exit_angle || p.exit_angle < -360 || p.exit_angle > 360)) {
+        SegSdf entry = { cx, cy + R, cx, c.Y(149.0f), hw, true };
+        c.paintSdf(70, 40, 152, 125, ring, 255, 255, 255, 1.0f, true);
+        c.paintSdf(100, 105, 122, 155, entry, 255, 255, 255, 1.0f, true);
+        return;
+    }
     float exit_deg = roundaboutExitAngleDeg(p, cw);
     while (exit_deg > 180.0f)  exit_deg -= 360.0f;
     while (exit_deg < -180.0f) exit_deg += 360.0f;
@@ -879,7 +905,8 @@ inline void drawCountdownBar(Canvas& c, float bar_ratio) {
     const float inner_top = (cy - hy) + pad;
     const float inner_bot = (cy + hy) - pad;
     const float max_fill_h = maxf(2.0f, inner_bot - inner_top);
-    const float fill_h = maxf(c.S(2.2f), max_fill_h * ratio);
+    // Keep a visible amber segment even for the last positive reading.
+    const float fill_h = minf(max_fill_h, maxf(c.S(7.0f), max_fill_h * ratio));
     const float fill_bot = inner_top + fill_h;
     const float fcy = 0.5f * (inner_top + fill_bot);
     const float fhx = maxf(1.5f, hx - pad);

@@ -14,6 +14,15 @@ The Windows installer writes a local Activity-*.log in the installer folder for 
 
 **Download logs** reads available navigation logs and the mount entry. Inspect the local ZIP for private information before sharing it. An absent flag in the text output of mount does not establish the volume mode.
 
+## Waze recorder
+
+1. With Waze HUD support already installed, park near the route you want to test. Connect ENET, enter your SSH password and select **Start recording**. You can disconnect ENET after confirmation.
+2. Use Waze full screen in CarPlay. The recorder saves up to 60 banner images in `/var/opt/aa-cp/waze_rec`. It stays enabled across restarts. Starting again keeps previous images and does not reset the limit.
+3. Once parked, reconnect ENET and select **Stop & download ZIP**. This stops recording without a remount or reboot. If the transfer fails, reconnect and use the same button to retry. Captures are removed from the unit only after the installer verifies the local ZIP. An empty session creates no ZIP.
+4. Select **Open folder** and review `Waze-Debug-*.zip` before sharing. It can contain route details in banner images, OCR results and navigation logs. Share only the diagnostic ZIP you reviewed.
+
+## Installation and removal
+
 **Install / Update** and **Uninstall** require explicit confirmation. Disconnect CarPlay before either operation and keep it disconnected until the final result. The installer checks the Wi-Fi transport before prompting, again under the installation lock and immediately before enabling writes. A running CarPlay process or an inconclusive check stops the operation. A recognized Bluetooth-only instance is allowed. These checks cannot prevent the phone from reconnecting after the last check. Keep the unit powered and the cable connected until the final result. After a verified change, restart the head unit before reconnecting CarPlay. Uninstall restores the original executable, restores the original configuration if available and removes the known HUD payload. Unrelated files and empty directories may remain.
 
 **Open folder** opens the user-only folder under LocalAppData/CarPlay HUD/Installer. Backups contain the original executable and configuration, not every file on the system. They are not encrypted. The app never uploads logs or backups to a third party.

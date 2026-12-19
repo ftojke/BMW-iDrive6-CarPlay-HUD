@@ -20,7 +20,7 @@ func TestWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer u("DestroyWindow", win.h)
-	if text(win.host) != "169.254.199.119" || text(win.port) != "22" || len(win.controls) != 11 {
+	if text(win.host) != "169.254.199.119" || text(win.port) != "22" || len(win.controls) != 4+len(buttons) {
 		t.Fatal("missing controls")
 	}
 	if u("GetWindowLongW", win.pass, 0xfffffff0)&0x20 == 0 {

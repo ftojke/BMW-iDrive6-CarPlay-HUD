@@ -32,7 +32,8 @@ The ZIP includes available non-empty logs (`cphud.log`, `cphud_hg.log`, `cphud_w
 | Method | Best For | Extra Requirements |
 |---|---|---|
 | **[Windows installer](#windows-installer)** | Most Windows users (no USB, automatic Ethernet/MOST detection) | Windows 10/11 x64 |
-| **[Manual installation](#manual-installation)** | macOS / Linux / advanced users | FAT32/exFAT USB drive + SSH client |
+| **[macOS installer](#macos-installer)** | Most Mac users (no USB, automatic Ethernet/MOST detection) | macOS 13 (Ventura) or later, USB Ethernet adapter |
+| **[Manual installation](#manual-installation)** | Linux / advanced users | FAT32/exFAT USB drive + SSH client |
 
 ---
 
@@ -43,6 +44,25 @@ The ZIP includes available non-empty logs (`cphud.log`, `cphud_hg.log`, `cphud_w
 3. Select **Test in RAM** to verify cluster detection (`Ethernet KOMBI` or `MOST HUDTerminal`), temporary transfers, loader tests and read-only status without installation.
 4. Disconnect CarPlay before selecting **Install / Update** or **Uninstall**. Keep it disconnected throughout the operation. The EXE refuses to enable writes if the CarPlay Wi-Fi process is active or the check fails. Review the confirmation and wait for the final read-only and file checks before restarting the head unit.
 5. Use **Open folder** for activity logs and backups. Keep backups private. See [the installer guide](installer/README.md) for details.
+
+## macOS installer
+
+The macOS app is a universal build for Apple silicon and Intel Macs. It requires macOS 13 (Ventura) or later. It includes its SSH client.
+
+1. Download `BMW-CarPlay-HUD-Installer-v0.9.2-beta.dmg` and open it. Drag **BMW CarPlay HUD Installer** to **Applications**.
+2. The app is ad-hoc signed and not notarized. macOS blocks the first launch. Open the app once, then go to **System Settings > Privacy & Security** and select **Open Anyway**. On macOS 15 and later, right-click **Open** no longer works. You can also run this command in Terminal:
+
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/BMW CarPlay HUD Installer.app"
+   ```
+
+3. Connect the Mac to the ENET cable with a USB-C (or USB-A) to Ethernet adapter. Plug in the adapter before you connect in the app. macOS assigns a 169.254.x.x link-local address automatically. The default head unit endpoint is `169.254.199.119` on port 22.
+4. On the first connection, macOS may ask for Local Network access. Select **Allow**.
+5. Keep the Mac on power with the lid open. In Terminal, run `caffeinate -i` during install, update and uninstall. Sleep can drop the SSH session. Stop it with Ctrl+C when the operation ends.
+6. Do not quit the app during an operation.
+7. Enter the address, port and SSH password. Select **Check version** and verify the SSH fingerprint. Then select **Download logs** to collect existing logs, and **Test in RAM** to verify temporary transfers without installation.
+8. Disconnect CarPlay before you select **Install / Update** or **Uninstall**. Do this only after the earlier steps are clean. Wait for the final read-only and file checks before you restart the head unit.
+9. Use **Open folder** for activity logs and backups. Keep backups private. See [the installer guide](installer/README.md) for details.
 
 ## Manual installation
 

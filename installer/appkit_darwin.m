@@ -24,8 +24,10 @@ static void onMain(void (^b)(void)) {
   [rgbc(0x409cff) setFill]; NSRectFill(NSMakeRect(0, 0, 6, 86));
   [[NSColor whiteColor] setFill]; NSRectFill(NSMakeRect(22, 101, 628, 194));
   [rgbc(0xb9cce1) setFill];
-  for (NSValue *v in @[[NSValue valueWithRect:NSMakeRect(33, 159, 203, 32)], [NSValue valueWithRect:NSMakeRect(245, 159, 76, 32)], [NSValue valueWithRect:NSMakeRect(331, 159, 308, 32)]])
-    NSRectFill(v.rectValue);
+  for (NSValue *v in @[[NSValue valueWithRect:NSMakeRect(33, 159, 203, 32)], [NSValue valueWithRect:NSMakeRect(245, 159, 76, 32)], [NSValue valueWithRect:NSMakeRect(331, 159, 308, 32)]]) {
+    [rgbc(0xb9cce1) setFill]; NSRectFill(v.rectValue);
+    [[NSColor whiteColor] setFill]; NSRectFill(NSInsetRect(v.rectValue, 1, 1));
+  }
 }
 @end
 

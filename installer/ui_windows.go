@@ -3,11 +3,9 @@ package main
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -275,16 +273,13 @@ func (w *installerUI) click(id int) {
 	if action == "" || w.busy {
 		return
 	}
-	ip := strings.TrimSpace(text(w.host))
-	port, err := strconv.Atoi(text(w.port))
-	if err != nil || port < 1 || port > 65535 || net.ParseIP(ip).To4() == nil {
-		popup("Enter the IPv4 address and a port from 1 to 65535.", 0x30)
-		return
-	}
 	pass := text(w.pass)
-	if pass == "" {
-		u("SetFocus", w.pass)
-		popup("Enter the head unit SSH password.", 0x30)
+	endpoint, err := validateEndpoint(text(w.host), text(w.port), pass)
+	if err != nil {
+		if err.Error() == "Enter the head unit SSH password." {
+			u("SetFocus", w.pass)
+		}
+		popup(err.Error(), 0x30)
 		return
 	}
 	// The masked edit control retains the password for this endpoint until
@@ -295,7 +290,6 @@ func (w *installerUI) click(id int) {
 	w.historyText = ""
 	setText(w.history, "")
 	w.busyState(true)
-	endpoint := net.JoinHostPort(ip, strconv.Itoa(port))
 	folder := w.folder
 	go runAction(action, endpoint, pass, folder, ask)
 }

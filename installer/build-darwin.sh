@@ -62,4 +62,57 @@ prepare_payload() {
 }
 
 prepare_payload
-[ "$mode" = payload ] && exit 0
+if [ "$mode" = payload ]; then exit 0; fi
+
+go mod verify
+go vet ./...
+go test -p 2 -timeout 120s -count=1 ./...
+if [ "$mode" = tests ]; then exit 0; fi
+
+version=$(tr -d '\r\n' <"$payload/VERSION")
+numeric=$(printf '%s' "${version#v}" | sed -E 's/^([0-9]+(\.[0-9]+){0,2}).*/\1/')
+dest=$repo/build/macos-installer
+app="$dest/BMW CarPlay HUD Installer.app"
+dmg=$dest/BMW-CarPlay-HUD-Installer-$version.dmg
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+rm -rf "$app" "$dmg"
+mkdir -p "$dest"
+
+export CGO_ENABLED=1 GOOS=darwin MACOSX_DEPLOYMENT_TARGET=12.0
+export CGO_CFLAGS=-mmacosx-version-min=12.0 CGO_LDFLAGS=-mmacosx-version-min=12.0
+GOARCH=arm64 CC='clang -arch arm64' go build -buildvcs=false -trimpath -o "$work/arm64" .
+GOARCH=amd64 CC='clang -arch x86_64' go build -buildvcs=false -trimpath -o "$work/amd64" .
+
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+lipo -create "$work/arm64" "$work/amd64" -output "$app/Contents/MacOS/CarPlay HUD Installer"
+cat >"$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>io.github.ftojke.carplayhud.installer</string>
+  <key>CFBundleName</key><string>CarPlay HUD Installer</string>
+  <key>CFBundleDisplayName</key><string>BMW CarPlay HUD Installer</string>
+  <key>CFBundleExecutable</key><string>CarPlay HUD Installer</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version#v}</string>
+  <key>CFBundleVersion</key><string>${numeric}</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSLocalNetworkUsageDescription</key><string>The installer connects over Ethernet to the BMW head unit you enter.</string>
+</dict>
+</plist>
+PLIST
+plutil -lint "$app/Contents/Info.plist" >/dev/null
+
+codesign --force --deep --sign - "$app"
+codesign --verify --strict --verbose=2 "$app"
+
+stage=$work/dmg
+mkdir -p "$stage"
+cp -R "$app" "$stage/"
+ln -s /Applications "$stage/Applications"
+hdiutil create -quiet -volname "CarPlay HUD Installer" -srcfolder "$stage" -format UDZO -ov "$dmg"
+echo "lipo: $(lipo -archs "$app/Contents/MacOS/CarPlay HUD Installer")"
+shasum -a 256 "$dmg"

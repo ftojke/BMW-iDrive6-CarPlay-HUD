@@ -259,8 +259,8 @@ func (w *installerUI) click(id int) {
 		return
 	}
 	if id == 16 {
-		name := filepath.Join(w.folder, "LICENSE.txt")
-		if err := os.WriteFile(name, payload("LICENSE.txt"), 0600); err != nil {
+		name, err := writeLicense(w.folder)
+		if err != nil {
 			popup(err.Error(), 0x10)
 			return
 		}

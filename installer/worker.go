@@ -4,6 +4,8 @@ package main
 import (
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -18,4 +20,12 @@ func validateEndpoint(host, port, password string) (string, error) {
 		return "", errors.New("Enter the head unit SSH password.")
 	}
 	return net.JoinHostPort(ip, strconv.Itoa(n)), nil
+}
+
+func writeLicense(folder string) (string, error) {
+	name := filepath.Join(folder, "LICENSE.txt")
+	if err := os.WriteFile(name, payload("LICENSE.txt"), 0600); err != nil {
+		return "", err
+	}
+	return name, nil
 }

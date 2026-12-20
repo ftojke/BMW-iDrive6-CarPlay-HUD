@@ -3,8 +3,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -49,5 +51,80 @@ func TestLicenseWrite(t *testing.T) {
 	}
 	if _, err := writeLicense(filepath.Join(folder, "missing")); err == nil {
 		t.Fatal("expected write error")
+	}
+}
+
+func TestWorkerRunAction(t *testing.T) {
+	for _, accept := range []bool{true, false} {
+		t.Run(fmt.Sprint(accept), func(t *testing.T) {
+			folder := t.TempDir()
+			addr, key := localSSH(t)
+			var reports []string
+			var levels []int
+			runAction("logs", addr, "fixture", folder, func(n int, s string) { levels = append(levels, n); reports = append(reports, s) }, func(s string) bool {
+				if !strings.Contains(s, key) {
+					t.Errorf("missing fingerprint")
+				}
+				return accept
+			})
+			if len(levels) < 2 || levels[0] != 4 {
+				t.Fatalf("reports: %v", levels)
+			}
+			want := -4
+			if accept {
+				want = -3
+			}
+			if levels[len(levels)-1] != want {
+				t.Fatalf("terminal report: %v %v", levels, reports)
+			}
+			if !accept && !strings.Contains(reports[len(reports)-1], "SSH host key not accepted") {
+				t.Fatalf("error: %v", reports)
+			}
+			files, err := filepath.Glob(filepath.Join(folder, "Activity-logs-*.log"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("activity logs: %v %v", files, err)
+			}
+			data, err := os.ReadFile(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := string(data)
+			for _, secret := range []string{addr, "fixture", folder, key} {
+				if strings.Contains(log, secret) {
+					t.Errorf("activity log contains %q: %s", secret, log)
+				}
+			}
+			if !strings.Contains(log, "4 Connecting") {
+				t.Fatalf("missing connecting stage: %s", log)
+			}
+			end := "Stopped at 4"
+			if accept {
+				end = "logs Complete"
+				if !strings.Contains(log, "100 Logs saved") {
+					t.Fatalf("missing redacted stage: %s", log)
+				}
+			}
+			if !strings.Contains(log, end) {
+				t.Errorf("missing %q: %s", end, log)
+			}
+		})
+	}
+}
+
+func TestWorkerLogUnavailable(t *testing.T) {
+	addr, _ := localSSH(t)
+	var levels []int
+	var messages []string
+	runAction("logs", addr, "fixture", filepath.Join(t.TempDir(), "missing"), func(n int, s string) { levels = append(levels, n); messages = append(messages, s) }, func(string) bool { return false })
+	if len(levels) < 3 || levels[0] != -1 || messages[0] != "Local activity log unavailable." || levels[len(levels)-1] != -4 {
+		t.Fatalf("reports: %v %v", levels, messages)
+	}
+}
+
+func TestWorkerPerformError(t *testing.T) {
+	var levels []int
+	err := perform("logs", "invalid", "secret", t.TempDir(), func(n int, s string) { levels = append(levels, n) }, func(string) bool { t.Fatal("unexpected confirmation"); return false })
+	if err == nil || err.Error() != "Enter an IPv4 address and SSH port." || len(levels) != 1 || levels[0] != 4 {
+		t.Fatalf("error %v reports %v", err, levels)
 	}
 }

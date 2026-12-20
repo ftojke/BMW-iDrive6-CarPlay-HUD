@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -157,68 +156,6 @@ func privateFolder() (string, error) {
 	return path, nil
 }
 
-// Record stage names before dispatch to the UI. Keep network addresses,
-// configuration, paths, remote stderr and credentials out of the log.
-func runAction(action, addr, password, folder string, confirm func(string) bool) {
-	var last int
-	f, logErr := os.CreateTemp(folder, "Activity-"+action+"-*.log")
-	if logErr == nil {
-		defer f.Close()
-	} else {
-		report(-1, "Local activity log unavailable.")
-	}
-	logStage := func(s string) {
-		if f != nil {
-			fmt.Fprintln(f, time.Now().Format(time.RFC3339Nano), action, s)
-		}
-	}
-	progress := func(n int, s string) {
-		if n >= 0 {
-			last = n
-		}
-		stage := s
-		switch n {
-		case 4:
-			stage = "Connecting"
-		case 26:
-			stage = "Installed state checked"
-		case 36:
-			stage = "Backup saved"
-		case 100:
-			if action == "logs" {
-				stage = "Logs saved"
-			} else if action == "waze-stop" {
-				stage = "Waze recorder stopped"
-			}
-		}
-		logStage(fmt.Sprintf("%d %s", n, stage))
-		report(n, s)
-	}
-	err := perform(action, addr, password, folder, progress, confirm)
-	if err != nil {
-		logStage(fmt.Sprintf("Stopped at %d", last))
-		report(-4, err.Error())
-		return
-	}
-	if last == 0 {
-		logStage("Cancelled")
-	} else {
-		logStage("Complete")
-	}
-	report(-3, "")
-}
-
-func perform(action, addr, password, folder string, report func(int, string), ask func(string) bool) error {
-	report(4, "Connecting to "+addr)
-	client, err := connect(addr, password, ask)
-	if err != nil {
-		return err
-	}
-	defer client.close()
-	e := engine{hu: client, folder: folder, report: report, ask: ask}
-	return e.start(action)
-}
-
 var actions = map[int]string{11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram", 18: "waze-start", 19: "waze-stop", 21: "rg-start", 22: "rg-stop"}
 var buttons = map[int]string{11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall", 15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording", 19: "Stop && download ZIP", 21: "Start recording", 22: "Stop && download ZIP", 23: "Additional diagnostics"}
 
@@ -291,7 +228,7 @@ func (w *installerUI) click(id int) {
 	setText(w.history, "")
 	w.busyState(true)
 	folder := w.folder
-	go runAction(action, endpoint, pass, folder, ask)
+	go runAction(action, endpoint, pass, folder, report, ask)
 }
 
 // A wake-up is a hint. A delayed or lost window message must never strand

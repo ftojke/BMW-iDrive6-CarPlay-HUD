@@ -3,8 +3,6 @@ package main
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -17,7 +15,6 @@ var (
 	user   = windows.NewLazySystemDLL("user32.dll")
 	gdi    = windows.NewLazySystemDLL("gdi32.dll")
 	kernel = windows.NewLazySystemDLL("kernel32.dll")
-	shell  = windows.NewLazySystemDLL("shell32.dll")
 )
 
 func call(d *windows.LazyDLL, name string, args ...uintptr) uintptr {
@@ -129,33 +126,6 @@ func post(e uiEvent)         { events <- e; u("PostMessageW", win.h, uiMessage, 
 func report(n int, s string) { post(uiEvent{n, s, nil}) }
 func ask(s string) bool      { c := make(chan bool, 1); post(uiEvent{-2, s, c}); return <-c }
 
-func privateFolder() (string, error) {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(base, "CarPlay HUD", "Installer")
-	if err = os.MkdirAll(path, 0700); err != nil {
-		return "", err
-	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return "", err
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")")
-	if err != nil {
-		return "", err
-	}
-	acl, _, err := sd.DACL()
-	if err != nil {
-		return "", err
-	}
-	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
-		return "", err
-	}
-	return path, nil
-}
-
 var actions = map[int]string{11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram", 18: "waze-start", 19: "waze-stop", 21: "rg-start", 22: "rg-stop"}
 var buttons = map[int]string{11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall", 15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording", 19: "Stop && download ZIP", 21: "Start recording", 22: "Stop && download ZIP", 23: "Additional diagnostics"}
 
@@ -188,11 +158,9 @@ func (w *installerUI) click(id int) {
 		if w.folder == "" {
 			return
 		}
-		p := str(w.folder)
-		if call(shell, "ShellExecuteW", w.h, 0, ptr(p), 0, 0, 1) <= 32 {
+		if err := openPath(w.h, w.folder); err != nil {
 			popup(w.folder, 0x40)
 		}
-		runtime.KeepAlive(p)
 		return
 	}
 	if id == 16 {
@@ -201,9 +169,7 @@ func (w *installerUI) click(id int) {
 			popup(err.Error(), 0x10)
 			return
 		}
-		p := str(name)
-		call(shell, "ShellExecuteW", w.h, 0, ptr(p), 0, 0, 1)
-		runtime.KeepAlive(p)
+		_ = openPath(w.h, name)
 		return
 	}
 	action := actions[id]

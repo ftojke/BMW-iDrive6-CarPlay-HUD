@@ -144,9 +144,14 @@ jobs:
         run: python3 installer/faults.py
 
   macos:
+    needs: check-arm
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: check-arm
+          path: installer/guard
       - uses: actions/setup-go@v5
         with:
           go-version-file: installer/go.mod

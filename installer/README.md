@@ -4,7 +4,7 @@ This is the standalone Windows x64 installer for v0.9.2-beta. The single EXE inc
 
 ## First vehicle test
 
-The Windows installer writes a local Activity-*.log in the installer folder for each action. The worker records progress independently of the window. The log omits credentials, connection details, configuration data and remote error text. If the window stalls, keep the unit powered and check the latest log before taking any further action. A missing or incomplete log cannot confirm success.
+The installer writes a local Activity-*.log in the installer folder for each action. The worker records progress independently of the window. The log omits credentials, connection details, configuration data and remote error text. The final system backup and compare summaries include the path of the saved file. If the window stalls, keep the unit powered and check the latest log before taking any further action. A missing or incomplete log cannot confirm success.
 
 1. Park the car, keep the head unit on stable power and connect ENET. Do not perform an installation while driving.
 2. Enter the head unit IPv4 address, SSH port and password. The default endpoint is 169.254.199.119 on port 22. Verify the server fingerprint with a trusted source before accepting it. The password stays masked for reuse while the window is open. Changing the IP address or port clears it. You can also clear the field or close the installer. The installer does not save the SSH password to disk. Each action uses one SSH connection.
@@ -27,7 +27,13 @@ Only one recorder can be enabled at a time. Stop and download the current sessio
 
 **Install / Update** and **Uninstall** require explicit confirmation. Disconnect CarPlay before either operation and keep it disconnected until the final result. The installer checks the Wi-Fi transport before prompting, again under the installation lock and immediately before enabling writes. A running CarPlay process or an inconclusive check stops the operation. A recognized Bluetooth-only instance is allowed. These checks cannot prevent the phone from reconnecting after the last check. Keep the unit powered and the cable connected until the final result. After a verified change, restart the head unit before reconnecting CarPlay. Uninstall restores the original executable, restores the original configuration if available and removes the known HUD payload. Unrelated files and empty directories may remain.
 
-**Open folder** opens the user-only folder under LocalAppData/CarPlay HUD/Installer. Backups contain the original executable and configuration, not every file on the system. They are not encrypted. The app never uploads logs or backups to a third party.
+**Open folder** opens the user's installer folder. On Windows it is under LocalAppData/CarPlay HUD/Installer. On macOS it is under ~/Library/Application Support/CarPlay HUD/Installer. Automatic install backups contain the original executable and configuration. Backups are unencrypted and stay on this computer.
+
+## System backup and compare
+
+Run **Back up system** before the first install. It copies regular files under `/fs/sda0` and `/var/opt/conn`, including hidden files, to `System-Backup-*.zip` in the installer folder. Use **Open folder** to find it. The ZIP includes a SHA-256 manifest with file sizes, entry types and unreadable files. The scan skips symlink targets. Consult `manifest.tsv` before using a copy marked unreadable.
+
+**Compare with backup** checks the current file hashes, sizes and entry types against the newest system backup by name. It saves the changed, added and removed paths in `Compare-*.txt` in the same folder. Both actions are read-only on the head unit and use only shell builtins and `cat` to list and read its files.
 
 ## Write protection
 
@@ -49,7 +55,7 @@ wsl -d Ubuntu-24.04 -- python3 installer/faults.py
 
 On Windows use Go 1.27.5 and MinGW windres. Run installer/build.ps1 from PowerShell. The script embeds the repository payload, verifies Go modules, runs tests and produces the Windows GUI executable under build/windows-installer. For the optional local simulated lifecycle tests, the original driver capture must be present under p0. The capture is not embedded.
 
-To test the built EXE, run `python installer/smoke.py <exe-path> preview.png` with Pillow installed on the test computer. The test runs a copy in a temporary folder, captures the installer window off-screen, checks all seven button captions for visible text and closes the app without connecting to the vehicle. Python and Pillow are only needed for this test.
+To test the built EXE, run `python installer/smoke.py <exe-path> preview.png` with Pillow installed on the test computer. The test runs a copy in a temporary folder, captures the installer window off-screen, checks all nine button captions for visible text and closes the app without connecting to the vehicle. Python and Pillow are only needed for this test.
 
 The UI, payload checks, loopback SSH, fault injection and emulated ARM tests do not certify a particular vehicle, its SSH firmware, or antivirus behavior. The EXE is unsigned.
 

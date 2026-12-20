@@ -1,0 +1,67 @@
+name: Windows installer
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: installer/go.mod
+          cache-dependency-path: installer/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Ensure windres is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command windres -ErrorAction SilentlyContinue)) {
+            choco install mingw --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to install MinGW' }
+            $searchPaths = @("$env:ChocolateyInstall\lib\mingw", 'C:\tools\mingw64') | Where-Object { Test-Path $_ }
+            $windres = Get-ChildItem $searchPaths -Filter windres.exe -Recurse -File | Select-Object -First 1
+            if (-not $windres) { throw 'windres not found after installing MinGW' }
+            $windres.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+      - name: Build and test installer
+        shell: pwsh
+        run: |
+          & ./installer/build.ps1 2>&1 | Tee-Object -FilePath installer-build.log
+          if (-not $?) { throw 'Installer build failed' }
+      - name: Summarize skipped tests
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path installer-build.log) {
+            $count = @(Select-String -Path installer-build.log -Pattern '^\s*--- SKIP:').Count
+            "Installer tests skipped: $count" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: build/windows-installer/*.exe
+          if-no-files-found: error
+      - name: Install Pillow
+        run: python -m pip install Pillow
+      - name: Smoke test installer
+        shell: pwsh
+        run: |
+          $exe = @(Get-ChildItem build/windows-installer/*.exe)
+          if ($exe.Count -ne 1) { throw 'Expected exactly one installer executable' }
+          python installer/smoke.py $exe[0].FullName preview.png
+          if ($LASTEXITCODE -ne 0) { throw 'Installer smoke test failed' }
+      - name: Upload preview
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-preview
+          path: preview.png
+          if-no-files-found: error

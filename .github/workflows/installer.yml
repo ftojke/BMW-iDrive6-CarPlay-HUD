@@ -20,6 +20,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Download installer modules
+        shell: pwsh
+        working-directory: installer
+        run: |
+          go mod download
+          if ($LASTEXITCODE -ne 0) { throw 'Go module download failed' }
+          foreach ($name in 'golang.org/x/crypto', 'golang.org/x/sys') {
+            $mod = go list -m -f '{{.Dir}}' $name
+            if ($LASTEXITCODE -ne 0 -or -not $mod) { throw "Module directory missing for $name" }
+            if (-not (Test-Path -LiteralPath (Join-Path $mod 'LICENSE') -PathType Leaf)) {
+              throw "Module license missing for $name in $mod"
+            }
+          }
       - name: Ensure windres is available
         shell: pwsh
         run: |

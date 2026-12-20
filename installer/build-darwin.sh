@@ -3,6 +3,7 @@
 # Usage: build-darwin.sh [--payload-only] [--tests-only]
 # Env overrides (used by tests): REPO_ROOT, PAYLOAD_DIR.
 set -euo pipefail
+MACOS_MIN=13.0
 
 mode=full
 for a in "$@"; do
@@ -81,8 +82,8 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 rm -rf "$app" "$dmg"
 mkdir -p "$dest"
 
-export CGO_ENABLED=1 GOOS=darwin MACOSX_DEPLOYMENT_TARGET=12.0
-export CGO_CFLAGS=-mmacosx-version-min=12.0 CGO_LDFLAGS=-mmacosx-version-min=12.0
+export CGO_ENABLED=1 GOOS=darwin MACOSX_DEPLOYMENT_TARGET=$MACOS_MIN
+export CGO_CFLAGS=-mmacosx-version-min=$MACOS_MIN CGO_LDFLAGS=-mmacosx-version-min=$MACOS_MIN
 GOARCH=arm64 CC='clang -arch arm64' go build -buildvcs=false -trimpath -o "$work/arm64" .
 GOARCH=amd64 CC='clang -arch x86_64' go build -buildvcs=false -trimpath -o "$work/amd64" .
 
@@ -100,7 +101,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version#v}</string>
   <key>CFBundleVersion</key><string>${numeric}</string>
-  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSMinimumSystemVersion</key><string>$MACOS_MIN</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSLocalNetworkUsageDescription</key><string>The installer connects over Ethernet to the BMW head unit you enter.</string>

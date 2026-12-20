@@ -163,6 +163,10 @@ jobs:
           echo "archs: $archs"
           case " $archs " in *" x86_64 "*) ;; *) echo "x86_64 missing" >&2; exit 1 ;; esac
           case " $archs " in *" arm64 "*) ;; *) echo "arm64 missing" >&2; exit 1 ;; esac
+          arm64_build=$(vtool -arch arm64 -show-build "$app/Contents/MacOS/CarPlay HUD Installer")
+          grep -Eq 'minos 13\.0$' <<<"$arm64_build" || { echo "arm64 minos is not 13.0" >&2; exit 1; }
+          x86_64_build=$(vtool -arch x86_64 -show-build "$app/Contents/MacOS/CarPlay HUD Installer")
+          grep -Eq 'minos 13\.0$' <<<"$x86_64_build" || { echo "x86_64 minos is not 13.0" >&2; exit 1; }
           codesign --verify --strict --verbose=2 "$app"
           ls build/macos-installer/*.dmg
       - name: Upload installer

@@ -19,6 +19,14 @@ printf '# note\r\nABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF01234567
 REPO_ROOT=$fake PAYLOAD_DIR=$out "$here/installer/build-darwin.sh" --payload-only >/dev/null
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+script="$here/installer/build-darwin.sh"
+[ "$(grep -Ec '^MACOS_MIN=13\.0$' "$script")" -eq 1 ] || fail "expected one MACOS_MIN=13.0 definition"
+if grep -En 'MACOSX_DEPLOYMENT_TARGET=|\-mmacosx-version-min=|LSMinimumSystemVersion' "$script" | grep -Ev '(MACOSX_DEPLOYMENT_TARGET=\$MACOS_MIN|\-mmacosx-version-min=\$MACOS_MIN|<key>LSMinimumSystemVersion</key><string>\$MACOS_MIN</string>)'; then
+  fail "macOS minimum setting does not use MACOS_MIN"
+fi
+if grep -En '12\.[0-9]+|13\.[0-9]+' "$script" | grep -Ev '^[0-9]+:MACOS_MIN=13\.0$'; then
+  fail "hard-coded macOS version found outside MACOS_MIN definition"
+fi
 same() { cmp -s "$1" "$2" || fail "$2 differs from $1"; }
 same "$fake/build/libnbt_carplay_hud_real.so" "$out/libnbt_carplay_hud.so"
 same "$fake/build/cphud-hg" "$out/cphud-hg"

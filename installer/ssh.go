@@ -5,16 +5,19 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"golang.org/x/crypto/ssh"
+	"io"
 	"net"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // One TCP connection and one authenticated SSH client per user action.
 // Each operation uses a fresh exec channel, never a terminal or SFTP.
 type remote interface {
 	run(cmd string, input []byte) ([]byte, error)
+	stream(cmd string, w io.Writer) (int64, error)
 }
 type link struct {
 	socket net.Conn
@@ -123,3 +126,61 @@ func (l *link) run(cmd string, input []byte) ([]byte, error) {
 type writer struct{ c *capture }
 
 func (w writer) Write(p []byte) (int, error) { return w.c.Write(p) }
+
+type remoteExitError struct{ err error }
+
+func (e *remoteExitError) Error() string { return e.err.Error() }
+func (e *remoteExitError) Unwrap() error { return e.err }
+
+type streamWriter struct {
+	io.Writer
+	socket net.Conn
+	n      int64
+	err    error
+}
+
+func (w *streamWriter) Write(p []byte) (int, error) {
+	if w.err = w.socket.SetDeadline(time.Now().Add(60 * time.Second)); w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.Writer.Write(p)
+	w.n += int64(n)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
+}
+
+func (l *link) stream(cmd string, w io.Writer) (int64, error) {
+	if err := l.socket.SetDeadline(time.Now().Add(60 * time.Second)); err != nil {
+		return 0, err
+	}
+	defer l.socket.SetDeadline(time.Time{})
+	s, err := l.client.NewSession()
+	if err != nil {
+		return 0, err
+	}
+	defer s.Close()
+	diag := &capture{limit: 8192}
+	out := &streamWriter{Writer: w, socket: l.socket}
+	stderr := &streamWriter{Writer: writer{diag}, socket: l.socket}
+	s.Stdout, s.Stderr = out, stderr
+	err = s.Run(cmd)
+	if out.err != nil {
+		return out.n, out.err
+	}
+	if stderr.err != nil {
+		return out.n, stderr.err
+	}
+	if err != nil {
+		var exit *ssh.ExitError
+		if info := strings.TrimSpace(diag.String()); info != "" {
+			err = fmt.Errorf("%w %s", err, info)
+		}
+		if errors.As(err, &exit) && exit.ExitStatus() > 0 && exit.Signal() == "" {
+			err = &remoteExitError{err}
+		}
+	}
+	return out.n, err
+}

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ type fakeUnit struct {
 	mode, reply                                     string
 	carplay                                         string
 	probeFailed                                     bool
+	walkReply                                       string
 }
 
 func unit(t *testing.T) *fakeUnit {
@@ -42,6 +44,8 @@ func (u *fakeUnit) run(cmd string, input []byte) ([]byte, error) {
 			return []byte("QNX hu-jacinto"), nil
 		}
 		return []byte("QNX hu-omap 6.5.0"), nil
+	case strings.Contains(cmd, "\necho CPHUD_WALK_END\n"):
+		return []byte(u.walkReply), nil
 	case cmd == "mount":
 		return []byte("/dev/test on /fs/sda0 type qnx6 (ro)"), nil
 	case strings.HasPrefix(cmd, "if test -f '"):
@@ -119,6 +123,17 @@ func (u *fakeUnit) run(cmd string, input []byte) ([]byte, error) {
 		return []byte("CPHUD_END RO complete ok ok\n"), nil
 	}
 	return nil, fmt.Errorf("unexpected request: %.50s", cmd)
+}
+
+func (u *fakeUnit) stream(cmd string, w io.Writer) (int64, error) {
+	u.commands = append(u.commands, cmd)
+	name := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(cmd, "cat '"), "'"), `'\''`, "'")
+	b, ok := u.data[name]
+	if !ok {
+		return 0, &remoteExitError{os.ErrNotExist}
+	}
+	n, err := w.Write(b)
+	return int64(n), err
 }
 func trial(t *testing.T, u *fakeUnit) *engine {
 	return &engine{hu: u, folder: t.TempDir(), token: "12345678", report: func(int, string) {}, ask: func(string) bool { return true }}

@@ -31,13 +31,26 @@ static void onMain(void (^b)(void)) {
 }
 @end
 
+// Windows draws a track plus a fill that only exists above 0%; AppKit's bar
+// shows a sliver at rest, so draw it directly.
+@interface HUDProgress : NSView
+@property (nonatomic) double value;
+@property (nonatomic, strong) NSColor *fill;
+@end
+@implementation HUDProgress
+- (void)drawRect:(NSRect)r {
+  [rgbc(0xd3deed) setFill]; NSRectFill(self.bounds);
+  if (self.value > 0) { [self.fill setFill]; NSRectFill(NSMakeRect(0, 0, NSWidth(self.bounds) * self.value / 100.0, NSHeight(self.bounds))); }
+}
+@end
+
 @interface HUDController : NSObject <NSWindowDelegate, NSApplicationDelegate, NSTextFieldDelegate>
 @end
 
 static NSWindow *win;
 static NSTextField *hostF, *portF, *statusL;
 static NSSecureTextField *passF;
-static NSProgressIndicator *bar;
+static HUDProgress *bar;
 static NSTextView *logV;
 static NSMutableDictionary<NSNumber *, NSButton *> *btns;
 static HUDController *ctl;
@@ -114,12 +127,14 @@ void ak_run(const char *version) {
     hostF = (NSTextField *)field(v, [NSTextField new], NSMakeRect(38, 165, 195, 22)); hostF.stringValue = @"169.254.199.119";
     portF = (NSTextField *)field(v, [NSTextField new], NSMakeRect(250, 165, 68, 22)); portF.stringValue = @"22";
     passF = (NSSecureTextField *)field(v, [NSSecureTextField new], NSMakeRect(336, 165, 300, 22));
+    passF.automaticTextCompletionEnabled = NO;
+    passF.contentType = NSTextContentTypeOneTimeCode;  // not a login field: suppress Passwords AutoFill
     label(v, @"Park the car and keep power stable. Disconnect CarPlay before making changes.", NSMakeRect(34, 198, 605, 24), 13, semi, muted, NSTextAlignmentLeft);
     label(v, @"Activity", NSMakeRect(34, 305, 140, 32), 18, semi, ink, NSTextAlignmentLeft);
     statusL = label(v, @"Ready", NSMakeRect(196, 307, 442, 27), 15, semi, muted, NSTextAlignmentRight);
 
-    bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(34, 340, 604, 8)];
-    bar.style = NSProgressIndicatorStyleBar; bar.indeterminate = NO; bar.minValue = 0; bar.maxValue = 100;
+    bar = [[HUDProgress alloc] initWithFrame:NSMakeRect(34, 342, 604, 5)];
+    bar.fill = rgbc(0x51667d);
     [v addSubview:bar];
 
     NSScrollView *sc = [[NSScrollView alloc] initWithFrame:NSMakeRect(34, 359, 604, 162)];
@@ -164,7 +179,7 @@ void ak_apply(const char *status, int tone, int progress, int busy, const char *
   static unsigned const colors[] = {0x51667d, 0x075ec3, 0x06745a, 0xb43128};
   statusL.stringValue = ns(status);
   statusL.textColor = rgbc(colors[tone & 3]);
-  bar.doubleValue = progress;
+  bar.value = progress; bar.fill = rgbc(colors[tone & 3]); bar.needsDisplay = YES;
   for (NSNumber *k in btns) {
     int id = k.intValue;
     btns[k].enabled = !busy || id == 15 || id == 16;

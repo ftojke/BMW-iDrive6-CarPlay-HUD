@@ -142,3 +142,32 @@ jobs:
         run: make test
       - name: Run transaction fault scenarios
         run: python3 installer/faults.py
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: installer/go.mod
+          cache-dependency-path: installer/go.sum
+      - name: Test payload preparation
+        run: tests/test_build_darwin.sh
+      - name: Build and test installer
+        run: installer/build-darwin.sh
+      - name: Verify bundle
+        run: |
+          set -euo pipefail
+          app="build/macos-installer/BMW CarPlay HUD Installer.app"
+          archs=$(lipo -archs "$app/Contents/MacOS/CarPlay HUD Installer")
+          echo "archs: $archs"
+          case " $archs " in *" x86_64 "*) ;; *) echo "x86_64 missing" >&2; exit 1 ;; esac
+          case " $archs " in *" arm64 "*) ;; *) echo "arm64 missing" >&2; exit 1 ;; esac
+          codesign --verify --strict --verbose=2 "$app"
+          ls build/macos-installer/*.dmg
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-installer
+          path: build/macos-installer/*.dmg
+          if-no-files-found: error

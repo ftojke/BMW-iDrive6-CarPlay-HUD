@@ -45,6 +45,7 @@ prepare_payload() {
   [ -n "$line" ] || { echo "Driver baseline missing" >&2; exit 1; }
   printf '%s\n' "${line:0:64}" >"$payload/driver.sha256"
 
+  go mod download
   local goroot golicense
   goroot=$(go env GOROOT)
   for golicense in "$goroot/LICENSE" "$(dirname "$goroot")/LICENSE"; do
@@ -56,7 +57,9 @@ prepare_payload() {
     cat "$repo/LICENSE"; echo
     cat "$golicense"
     for name in golang.org/x/crypto golang.org/x/sys; do
-      echo; echo "$name"; cat "$(go list -m -f '{{.Dir}}' "$name")/LICENSE"
+      dir=$(go list -m -f '{{.Dir}}' "$name")
+      [ -f "$dir/LICENSE" ] || { echo "License missing for $name" >&2; exit 1; }
+      echo; echo "$name"; cat "$dir/LICENSE"
     done
   } >"$payload/LICENSE.txt"
 }

@@ -14,3 +14,10 @@ build/*.log
 build/libnbt_carplay_hud.so
 
 docs/
+
+/CarPlay-HUD-Logs-*.zip
+/build/native-tools/
+/build/windows-installer/
+/installer/payload/
+/installer/*.syso
+/installer/guard/check.arm

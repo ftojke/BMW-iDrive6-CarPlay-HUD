@@ -154,11 +154,29 @@ static int test_roundabout_exit_view() {
 static int test_arrival_view() {
     RgiState st;
     feed(st, update(iap2::RS_ARRIVED, "Apple Maps", 1, 0, 0, 1));
-    feed(st, maneuver(0, IM_ARRIVE_A, "", -1));
+    feed(st, maneuver(0, IM_ARRIVE_A, "Oak Ave", -1));
     CpView v;
     CHECK(st.currentView(v));
     CHECK(v.arrival);
     CHECK_EQ(v.kombi_dir, kombi::DIR_DESTINATION);
+    CHECK_STR(v.road, "Oak Ave");
+
+    // When 0x5201 RGU_DESTINATION is provided, arrival shows the destination name/address instead of the last street.
+    {
+        std::vector<uint8_t> u;
+        t::str(u, iap2::RGU_DESTINATION, "123 Main St");
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK(st.currentView(v));
+    CHECK(v.arrival);
+    CHECK_STR(v.road, "123 Main St");
+
+    // Non-arrival maneuver still shows the maneuver's after_road, not the destination.
+    feed(st, update(iap2::RS_ROUTE_SET, "Apple Maps", 1, 1, 200, 1));
+    feed(st, maneuver(1, IM_RIGHT_TURN, "Elm St", 0));
+    CHECK(st.currentView(v));
+    CHECK(!v.arrival);
+    CHECK_STR(v.road, "Elm St");
     return 0;
 }
 
@@ -208,6 +226,316 @@ static int test_nul_strings_and_maneuver_distance_fallback() {
     CHECK(v.has_dist);
     CHECK_STR(v.dist_text, "350");
     CHECK_EQ(v.kombi_unit, kombi::U_M);
+    CHECK(v.road_is_fallback);
+    return 0;
+}
+
+// 0x5204 LaneGuidanceInformation: sorting by position, highlight override, smart lane hold, and 800m gate.
+static int test_lanes_decode_hold_and_distance_gate() {
+    RgiState st;
+    // Build 0x5204 set #3 out of position order: pos 2 (right only, not good), pos 0 (left+straight, preferred -90),
+    // pos 1 (left, good).
+    std::vector<uint8_t> lp;
+    t::u16(lp, iap2::RGL_INDEX, 3);
+    const int a_right[1] = { 90 };
+    const int a_ls[2]    = { 0, -90 };
+    const int a_left[1]  = { -90 };
+    t::laneInfo(lp, 2, 0, a_right, 1, 1000);
+    t::laneInfo(lp, 0, 2, a_ls,    2, -90);
+    t::laneInfo(lp, 1, 1, a_left,  1, -90);
+    feed(st, t::framed(iap2::MSG_RG_LANE, lp));
+
+    feed(st, maneuver(0, IM_LEFT_TURN, "Jurija Gagarina", 0));
+
+    // At 1200 m (> 800 m gate): lanes are captured for hold, but gated from KOMBI display.
+    std::vector<uint8_t> u1;
+    t::u8(u1,  iap2::RGU_ROUTE_STATE,     iap2::RS_ROUTE_SET);
+    t::str(u1, iap2::RGU_SOURCE_NAME,     "Apple Maps");
+    t::u8(u1,  iap2::RGU_SOURCE_SUPPORTS, 1);
+    t::u16(u1, iap2::RGU_MANEUVER_LIST,   0);
+    t::u32(u1, iap2::RGU_DIST_MANEUVER,   1200);
+    t::u16(u1, iap2::RGU_LANE_CUR_INDEX,  3);
+    t::u8(u1,  iap2::RGU_LANE_SHOWING,    1);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u1));
+
+    kombi::Lanes kl;
+    CHECK(!st.kombiLanes(kl));
+
+    // App clears LaneGuidanceShowing=0 at 950 m, then car approaches 750 m (<= 800 m): held lanes appear!
+    std::vector<uint8_t> u2;
+    t::u8(u2,  iap2::RGU_LANE_SHOWING,  0);
+    t::u32(u2, iap2::RGU_DIST_MANEUVER, 750);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u2));
+
+    CHECK(st.kombiLanes(kl));
+    CHECK_EQ(kl.size(), 3u);
+    CHECK_EQ(kl[0].kind,  kombi::LANE_TAKE);
+    CHECK_EQ(kl[0].arrow, kombi::DIR_LEFT);
+    CHECK_EQ(kl[1].kind,  kombi::LANE_TAKE);
+    CHECK_EQ(kl[1].arrow, kombi::DIR_LEFT);
+    CHECK_EQ(kl[2].kind,  kombi::LANE_OTHER);
+    CHECK_EQ(kl[2].arrow, kombi::DIR_RIGHT);
+
+    // Small GPS jump to 840 m (within +150 m hold-back AND <= 800 + 200 m slack) keeps lanes lit.
+    std::vector<uint8_t> u3;
+    t::u32(u3, iap2::RGU_DIST_MANEUVER, 840);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u3));
+    CHECK(st.kombiLanes(kl));
+    CHECK_EQ(kl.size(), 3u);
+
+    // Driving down to 50 m, then > 150 m away (missed turn -> 250 m) drops held lanes cleanly.
+    std::vector<uint8_t> u4;
+    t::u32(u4, iap2::RGU_DIST_MANEUVER, 50);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u4));
+    CHECK(st.kombiLanes(kl));
+
+    std::vector<uint8_t> u5;
+    t::u32(u5, iap2::RGU_DIST_MANEUVER, 250);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, u5));
+    CHECK(!st.kombiLanes(kl));
+    return 0;
+}
+
+// Start-marker skip (type 11 within 30 m), roundabout nth_exit + o'clock fallbacks, partial 0x5202 merge,
+// and reroute stale-maneuver protection.
+static int test_follow_start_marker_and_fallbacks() {
+    RgiState st;
+
+    // Maneuver 0 = IM_START_ROUTE, Maneuver 1 = IM_RIGHT_TURN (180 m step length).
+    feed(st, maneuver(0, IM_START_ROUTE, "Start Rd", 0));
+    {
+        std::vector<uint8_t> m1;
+        t::u16(m1, iap2::RGM_INDEX, 1);
+        t::u8(m1,  iap2::RGM_TYPE, IM_RIGHT_TURN);
+        t::str(m1, iap2::RGM_AFTER_ROAD, "Nemanjina");
+        t::u32(m1, iap2::RGM_DIST_BETWEEN, 180);
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, m1));
+    }
+    {
+        std::vector<uint8_t> u;
+        t::u8(u,  iap2::RGU_ROUTE_STATE, iap2::RS_ROUTE_SET);
+        t::str(u, iap2::RGU_SOURCE_NAME, "Google Maps");
+        t::u8(u,  iap2::RGU_SOURCE_SUPPORTS, 1);
+        uint8_t list[4] = { 0, 0, 0, 1 };       // [0, 1]
+        iap2::putTlv(u, iap2::RGU_MANEUVER_LIST, list, sizeof(list));
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+
+    CpView v;
+    CHECK(st.currentView(v));
+    CHECK_EQ(v.maneuver_index, 0);
+    CHECK(!v.has_dist); // Never borrow the upcoming turn's 180 m.
+
+    // Distance-only updates must not advance the instruction, even at zero.
+    const int distances[] = {30, 10, 0};
+    for (int i = 0; i < 3; ++i) {
+        feed(st, update(iap2::RS_ROUTE_SET, 0, -1, -1, distances[i], 2));
+        CHECK(st.currentView(v));
+        CHECK_EQ(v.maneuver_index, 0);
+        CHECK_EQ(v.kombi_dir, kombi::DIR_STRAIGHT);
+        CHECK_STR(v.road, "Start Rd");
+        CHECK(v.has_dist);
+        CHECK_EQ(v.dist_m, distances[i]);
+    }
+
+    // Only the phone's index change advances to the cached right turn.
+    feed(st, update(iap2::RS_ROUTE_SET, 0, -1, 1, 140, 2));
+    CHECK(st.currentView(v));
+    CHECK_EQ(v.maneuver_index, 1);
+    CHECK_EQ(v.kombi_dir, kombi::DIR_RIGHT);
+    CHECK_STR(v.road, "Nemanjina");
+    CHECK_EQ(v.dist_m, 140);
+
+    // Partial 0x5202 update on maneuver 1 (without RGM_TYPE) updates road without wiping IM_RIGHT_TURN.
+    {
+        std::vector<uint8_t> pm;
+        t::u16(pm, iap2::RGM_INDEX, 1);
+        t::str(pm, iap2::RGM_AFTER_ROAD, "Nemanjina St");
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, pm));
+    }
+    CHECK(st.currentView(v));
+    CHECK_EQ(v.kombi_dir, kombi::DIR_RIGHT);
+    CHECK_STR(v.road, "Nemanjina St");
+
+    // Reroute jumps maneuver_list back to [0] BEFORE fresh 0x5202(0) arrives -> must NOT flash old passed 0!
+    feed(st, update(iap2::RS_ROUTE_SET, 0, -1, 0, 220, 2));
+    CHECK(!st.currentView(v));
+
+    // Fresh 0x5202(0): 3-arm Y-roundabout (junction angles: +180 entry, +45 exit 1, -135 exit 2) with NO field 11.
+    {
+        std::vector<uint8_t> rb;
+        t::u16(rb, iap2::RGM_INDEX, 0);
+        t::u8(rb,  iap2::RGM_TYPE, /*ROUNDABOUT_EXIT_2*/29);
+        t::u8(rb,  iap2::RGM_DRIVING_SIDE, 0);
+        t::u8(rb,  iap2::RGM_JUNCTION_TYPE, 1);
+        uint8_t angs[6] = {
+            0x00, 0xB4, // +180 (entry)
+            0x00, 0x2D, // +45  (exit 1)
+            0xFF, 0x79  // -135 (exit 2)
+        };
+        iap2::putTlv(rb, iap2::RGM_JUNCTION_ANGLE, angs, sizeof(angs));
+        t::str(rb, iap2::RGM_AFTER_ROAD, "Autokomanda");
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, rb));
+    }
+    CHECK(st.currentView(v));
+    CHECK(v.has_exit_angle);
+    CHECK_EQ(v.exit_angle, -135);
+    CHECK_EQ(v.kombi_dir, kombi::DIR_ROUNDABOUT_CCW_TL);
+
+    // Description clock fallback ("Take the 9 o'clock exit") when field 11 is absent.
+    {
+        std::vector<uint8_t> rb2;
+        t::u16(rb2, iap2::RGM_INDEX, 0);
+        t::u8(rb2,  iap2::RGM_TYPE, IM_EXIT_ROUNDABOUT);
+        t::u8(rb2,  iap2::RGM_DRIVING_SIDE, 0);
+        t::str(rb2, iap2::RGM_DESCRIPTION, "Take the 9 o'clock exit");
+        t::str(rb2, iap2::RGM_AFTER_ROAD, "Slavija");
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, rb2));
+    }
+    CHECK(st.currentView(v));
+    CHECK(v.has_exit_angle);
+    CHECK_EQ(v.exit_angle, -90);
+    CHECK_EQ(v.kombi_dir, kombi::DIR_ROUNDABOUT_CCW_L);
+    return 0;
+}
+
+// Auto-detection of imperial units (US mi/ft and UK mi/yd) from iAP2 unit TLVs + switching back to metric.
+static int test_auto_unit_detection() {
+    RgiState st;
+    feed(st, maneuver(0, IM_RIGHT_TURN, "Main St", 0));
+
+    // 1. US imperial via 0x5201 RGU_DIST_MAN_UNITS = DU_FEET (4)
+    {
+        std::vector<uint8_t> u;
+        t::u8(u,  iap2::RGU_ROUTE_STATE,     iap2::RS_ROUTE_SET);
+        t::str(u, iap2::RGU_SOURCE_NAME,     "Apple Maps");
+        t::u8(u,  iap2::RGU_SOURCE_SUPPORTS, 1);
+        t::u16(u, iap2::RGU_MANEUVER_LIST,   0);
+        t::u32(u, iap2::RGU_DIST_MANEUVER,   120); // 120 m = 393.7 ft -> 400 ft
+        t::u8(u,  iap2::RGU_DIST_MAN_UNITS,  iap2::DU_FEET);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CpView v;
+    CHECK(st.currentView(v));
+    CHECK_EQ(st.unitSystem(), kombi::USYS_IMPERIAL_FT);
+    CHECK_STR(v.dist_text, "400");
+    CHECK_EQ(v.kombi_unit, kombi::U_FT);
+
+    // The reported 500 ft mismatch, step boundaries and the final feet before miles.
+    const struct { int metres; const char* text; } cases[] = {
+        {152, "500"}, {144, "450"}, {145, "500"}, {91, "300"},
+        {30, "100"}, {29, "100"}, {28, "90"}, {15, "50"},
+        {4, "10"}, {5, "20"}, {0, "10"}, {304, "1000"}
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        feed(st, update(iap2::RS_ROUTE_SET, 0, -1, 0, cases[i].metres, 1));
+        CHECK(st.currentView(v));
+        CHECK_EQ(v.kombi_unit, kombi::U_FT);
+        CHECK_STR(v.dist_text, cases[i].text);
+    }
+
+    // 900 ft (275 m) stays in feet (< 1000 ft threshold).
+    {
+        std::vector<uint8_t> u;
+        t::u32(u, iap2::RGU_DIST_MANEUVER,  275); // 275 m = 902.2 ft -> 900 ft
+        t::u8(u,  iap2::RGU_DIST_MAN_UNITS, iap2::DU_FEET);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "900");
+    CHECK_EQ(v.kombi_unit, kombi::U_FT);
+
+    // Below 100 ft uses 10 ft steps; very short US distance floors at 10 ft.
+    {
+        std::vector<uint8_t> u;
+        t::u32(u, iap2::RGU_DIST_MANEUVER,  8); // 8 m = 26.2 ft -> 30 ft
+        t::u8(u,  iap2::RGU_DIST_MAN_UNITS, iap2::DU_FEET);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "30");
+    CHECK_EQ(v.kombi_unit, kombi::U_FT);
+
+    {
+        std::vector<uint8_t> u;
+        t::u32(u, iap2::RGU_DIST_MANEUVER,  2); // 2 m = 6.5 ft -> 10 ft floor
+        t::u8(u,  iap2::RGU_DIST_MAN_UNITS, iap2::DU_FEET);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "10");
+    CHECK_EQ(v.kombi_unit, kombi::U_FT);
+
+    // >= 1000 ft (305 m) formats in one-decimal miles.
+    {
+        std::vector<uint8_t> u;
+        t::u32(u, iap2::RGU_DIST_MANEUVER,  305); // 305 m = 0.19 mi -> 0.2 mi
+        t::u8(u,  iap2::RGU_DIST_MAN_UNITS, iap2::DU_MILES);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "0.2");
+    CHECK_EQ(v.kombi_unit, kombi::U_MI);
+
+    {
+        std::vector<uint8_t> u;
+        t::u32(u, iap2::RGU_DIST_MANEUVER,  2414); // 1.5 mi
+        t::u8(u,  iap2::RGU_DIST_MAN_UNITS, iap2::DU_MILES);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "1.5");
+    CHECK_EQ(v.kombi_unit, kombi::U_MI);
+
+    // 2. UK imperial via 0x5202 RGM_DIST_UNITS = DU_YARDS (3), preserved across DU_MILES updates.
+    {
+        std::vector<uint8_t> m;
+        t::u16(m, iap2::RGM_INDEX, 0);
+        t::u8(m,  iap2::RGM_DIST_UNITS, iap2::DU_YARDS);
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, m));
+    }
+    CHECK_EQ(st.unitSystem(), kombi::USYS_IMPERIAL_YD);
+    {
+        std::vector<uint8_t> u;
+        t::u32(u, iap2::RGU_DIST_MANEUVER,  1609); // 1.0 mi
+        t::u8(u,  iap2::RGU_DIST_REM_UNITS, iap2::DU_MILES);
+        t::u8(u,  iap2::RGU_DIST_MAN_UNITS, iap2::DU_MILES);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK_EQ(st.unitSystem(), kombi::USYS_IMPERIAL_YD);
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "1.0");
+    CHECK_EQ(v.kombi_unit, kombi::U_MI);
+
+    // Below 0.095 mi in UK mode -> yards in 50 yd steps.
+    {
+        std::vector<uint8_t> u;
+        t::u32(u, iap2::RGU_DIST_MANEUVER,  140); // 140 m = 153.1 yd -> 150 yd
+        t::u8(u,  iap2::RGU_DIST_MAN_UNITS, iap2::DU_YARDS);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "150");
+    CHECK_EQ(v.kombi_unit, kombi::U_YD);
+
+    // 3. Unknown unit enum value is ignored; DU_KM / DU_M switches back to metric.
+    {
+        std::vector<uint8_t> u;
+        t::u8(u, iap2::RGU_DIST_MAN_UNITS, 99);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK_EQ(st.unitSystem(), kombi::USYS_IMPERIAL_YD);
+
+    {
+        std::vector<uint8_t> u;
+        t::u32(u, iap2::RGU_DIST_MANEUVER,  1500);
+        t::u8(u,  iap2::RGU_DIST_REM_UNITS, iap2::DU_KM);
+        feed(st, t::framed(iap2::MSG_RG_UPDATE, u));
+    }
+    CHECK_EQ(st.unitSystem(), kombi::USYS_METRIC);
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "1.5");
+    CHECK_EQ(v.kombi_unit, kombi::U_KM);
     return 0;
 }
 
@@ -221,5 +549,8 @@ int main() {
     test_arrival_view();
     test_stop_resets();
     test_nul_strings_and_maneuver_distance_fallback();
+    test_lanes_decode_hold_and_distance_gate();
+    test_follow_start_marker_and_fallbacks();
+    test_auto_unit_detection();
     TEST_RETURN();
 }

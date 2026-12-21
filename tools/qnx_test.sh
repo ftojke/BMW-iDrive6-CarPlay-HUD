@@ -10,7 +10,7 @@ TC=/root/qnx65-armv7-toolchain
 VAR=${QNX_VARIANT:-8.5}
 IMG=qnx65-armv7-toolchain:$VAR
 P=arm-unknown-nto-qnx6.5.0eabi
-TESTS="test_iap2_rgi test_cp_maneuver_map test_cp_rgi_state test_ident_patch"
+TESTS="test_iap2_rgi test_cp_maneuver_map test_cp_rgi_state test_ident_patch test_cp_log"
 OUT=/root/cp_qnx_build
 mkdir -p "$OUT"
 

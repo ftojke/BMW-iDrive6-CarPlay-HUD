@@ -34,6 +34,19 @@ inline std::vector<uint8_t> framed(uint16_t msgid, const std::vector<uint8_t>& p
     return cp::iap2::buildControlMessage(msgid, params);
 }
 
+// Appends one LaneInformation group (0x5204 / 0x0002) to a 0x5204 param buffer.
+inline void laneInfo(std::vector<uint8_t>& params, uint16_t pos, uint8_t status,
+                     const int* angles, size_t n_angles, int highlight = 1000) {
+    std::vector<uint8_t> g;
+    u16(g, cp::iap2::RGLI_POSITION, pos);
+    u8(g,  cp::iap2::RGLI_STATUS,   status);
+    for (size_t i = 0; i < n_angles; ++i) {
+        i16(g, cp::iap2::RGLI_ANGLES, angles[i]);
+    }
+    i16(g, cp::iap2::RGLI_HIGHLIGHT, highlight);
+    cp::iap2::putTlv(params, cp::iap2::RGL_LANE_INFORMATIONS, g.empty() ? 0 : &g[0], g.size());
+}
+
 } // namespace t
 
 #endif

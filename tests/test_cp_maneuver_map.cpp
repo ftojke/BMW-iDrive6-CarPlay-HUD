@@ -139,10 +139,31 @@ static int test_lane_angle_bucket() {
     CHECK_EQ(cpLaneArrowFromAngle(0),    kombi::DIR_STRAIGHT);
     CHECK_EQ(cpLaneArrowFromAngle(-20),  kombi::DIR_HALF_LEFT);
     CHECK_EQ(cpLaneArrowFromAngle(20),   kombi::DIR_HALF_RIGHT);
+    CHECK_EQ(cpLaneArrowFromAngle(-45),  kombi::DIR_HALF_LEFT);
+    CHECK_EQ(cpLaneArrowFromAngle(45),   kombi::DIR_HALF_RIGHT);
     CHECK_EQ(cpLaneArrowFromAngle(-90),  kombi::DIR_LEFT);
     CHECK_EQ(cpLaneArrowFromAngle(90),   kombi::DIR_RIGHT);
     CHECK_EQ(cpLaneArrowFromAngle(-140), kombi::DIR_TIGHT_LEFT);
     CHECK_EQ(cpLaneArrowFromAngle(175),  kombi::DIR_UTURN_RIGHT);
+    CHECK_EQ(cpLaneArrowFromAngle(270),  kombi::DIR_LEFT);
+    return 0;
+}
+
+static int test_generic_and_future_types_by_angle() {
+    // Without exit angle, generic/unknown types stay STRAIGHT_ON.
+    CHECK_EQ(cpManeuverToKombi(mk(IM_NO_TURN,     0)), kombi::DIR_STRAIGHT);
+    CHECK_EQ(cpManeuverToKombi(mk(IM_FOLLOW_ROAD, 0)), kombi::DIR_STRAIGHT);
+    CHECK_EQ(cpManeuverToKombi(mk(60,             0)), kombi::DIR_STRAIGHT);
+
+    // With valid exit angle, 0 / 3 / 5 and types > 53 resolve direction from the angle.
+    CHECK_EQ(cpManeuverToKombi(mk(IM_NO_TURN,     0, true, -90)), kombi::DIR_LEFT);
+    CHECK_EQ(cpManeuverToKombi(mk(IM_STRAIGHT,    0, true,  45)), kombi::DIR_HALF_RIGHT);
+    CHECK_EQ(cpManeuverToKombi(mk(IM_FOLLOW_ROAD, 0, true, 140)), kombi::DIR_TIGHT_RIGHT);
+    CHECK_EQ(cpManeuverToKombi(mk(IM_FOLLOW_ROAD, 0, true, 180)), kombi::DIR_UTURN_LEFT);
+    CHECK_EQ(cpManeuverToKombi(mk(IM_FOLLOW_ROAD, 1, true, 180)), kombi::DIR_UTURN_RIGHT);
+    CHECK_EQ(cpManeuverToKombi(mk(60,             0, true, -45)), kombi::DIR_HALF_LEFT);
+    // IM_NOT_SET (255) never uses angle.
+    CHECK_EQ(cpManeuverToKombi(mk(IM_NOT_SET,     0, true,  90)), kombi::DIR_STRAIGHT);
     return 0;
 }
 
@@ -154,5 +175,6 @@ int main() {
     test_roundabout();
     test_ramps();
     test_lane_angle_bucket();
+    test_generic_and_future_types_by_angle();
     TEST_RETURN();
 }

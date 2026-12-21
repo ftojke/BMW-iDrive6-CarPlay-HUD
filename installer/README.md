@@ -1,0 +1,43 @@
+# CarPlay HUD for BMW NBT Evo | Windows x64
+
+This is a local test build for v0.9.1-beta. The single EXE includes the Go SSH client, the HUD software and a small QNX filesystem status reader. No PuTTY, external scripts, .NET runtime or Windows administrator access are needed to use the installer. SSH must already work on the head unit.
+
+## First vehicle test
+
+The Windows installer writes a local Activity-*.log in the installer folder for each action. The worker records progress independently of the window. The log omits credentials, connection details, configuration data and remote error text. If the window stalls, keep the unit powered and check the latest log before taking any further action. A missing or incomplete log cannot confirm success.
+
+1. Park the car, keep the head unit on stable power and connect ENET. Do not perform an installation while driving.
+2. Enter the head unit IPv4 address, SSH port and password. The default endpoint is 169.254.199.119 on port 22. Verify the server fingerprint with a trusted source before accepting it. The password stays masked for reuse while the window is open. Changing the IP address or port clears it. You can also clear the field or close the installer. The installer does not save the SSH password to disk. Each action uses one SSH connection.
+3. Select **Check version**. This reads the driver, installation and configuration without writing to the unit. Stop on an identity, driver, original file or configuration mismatch.
+4. Select **Test in RAM**. Confirm the temporary transfer. The app checks the read-only flag, sends and reads back the staged files, runs the loader and both payload self-tests, checks the flag again and removes its temporary files from /dev/shmem. This test does not remount the volume, replace the wrapper or stop navigation processes. It cannot validate persistent writes on the vehicle.
+5. For the first test, stop here. Save any error text from Activity. Do not share passwords, configuration files or backup ZIPs.
+
+**Download logs** reads available navigation logs and the mount entry. Inspect the local ZIP for private information before sharing it. An absent flag in the text output of mount does not establish the volume mode.
+
+**Install / Update** and **Uninstall** require explicit confirmation. Disconnect CarPlay before either operation and keep it disconnected until the final result. The installer checks the Wi-Fi transport before prompting, again under the installation lock and immediately before enabling writes. A running CarPlay process or an inconclusive check stops the operation. A recognized Bluetooth-only instance is allowed. These checks cannot prevent the phone from reconnecting after the last check. Keep the unit powered and the cable connected until the final result. After a verified change, restart the head unit before reconnecting CarPlay. Uninstall restores the original executable, restores the original configuration if available and removes the known HUD payload. Unrelated files and empty directories may remain.
+
+**Open folder** opens the user-only folder under LocalAppData/CarPlay HUD/Installer. Backups contain the original executable and configuration, not every file on the system. They are not encrypted. The app never uploads logs or backups to a third party.
+
+## Write protection
+
+The read-only check uses the ST_RDONLY flag from QNX statvfs. A write transaction requires an initial read-only state and successful staging. The transaction runs as one shell request on the head unit. It sets an exit trap before the write remount, stages replacements alongside their destinations and keeps copies of replaced files until commit. The handler tries to undo an incomplete operation. A failed rollback or cleanup still leads to the remount step. It tries to return to read-only up to three times and checks the flag after each attempt. The Windows client independently reads the flag again and can request one additional remount if the lock is absent.
+
+A failed change and a failed remount are separate conditions. Check the final status. If read-only cannot be verified, maintain stable power and have the unit inspected before further changes. Do not assume files were restored if rollback failed. Failure after commit can leave the new files active.
+
+This is not a power-loss-proof transaction. A kernel or storage failure, force-kill, interruption of recovery, loss of power or persistent remount failure can prevent restoration. A stale lock can block future operations. Do not remove an installer lock without confirming the operation is no longer active.
+
+## Rebuild and validation
+
+From the repository root use the local QNX 6.5 ARM Docker toolchain in WSL for the status reader and an isolated QEMU guest for the RAM disk test. The guest test requires the project's toolchain harness under /root/qnx65-armv7-toolchain. The RAM disk and guest startup commands are for the emulator only.
+
+```text
+wsl -d Ubuntu-24.04 -u root -- bash installer/guard/build.sh
+wsl -d Ubuntu-24.04 -u root -- python3 installer/guard/test-qemu.py
+wsl -d Ubuntu-24.04 -- python3 installer/faults.py
+```
+
+On Windows use Go 1.27.5 and MinGW windres. Run installer/build.ps1 from PowerShell. The script embeds the repository payload, verifies Go modules, runs tests and produces the Windows GUI executable under build/windows-installer. For the optional local simulated lifecycle tests, the original driver capture must be present under p0. The capture is not embedded.
+
+To test the built EXE, run `python installer/smoke.py <exe-path> preview.png` with Pillow installed on the test computer. The test runs a copy in a temporary folder, captures the installer window off-screen, checks all seven button captions for visible text and closes the app without connecting to the vehicle. Python and Pillow are only needed for this test.
+
+The UI, payload checks, loopback SSH, fault injection and emulated ARM tests do not certify a particular vehicle, its SSH firmware, or antivirus behavior. The EXE is unsigned.

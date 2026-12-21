@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"golang.org/x/crypto/ssh"
+	"net"
+	"strings"
+	"time"
+)
+
+// One TCP connection and one authenticated SSH client per user action.
+// Each operation uses a fresh exec channel, never a terminal or SFTP.
+type remote interface {
+	run(cmd string, input []byte) ([]byte, error)
+}
+type link struct {
+	socket net.Conn
+	client *ssh.Client
+}
+
+func connect(endpoint, password string, confirm func(string) bool) (*link, error) {
+	host, _, err := net.SplitHostPort(endpoint)
+	if err != nil || net.ParseIP(host).To4() == nil {
+		return nil, errors.New("Enter an IPv4 address and SSH port.")
+	}
+	d := net.Dialer{Timeout: 6 * time.Second}
+	if net.ParseIP(host).IsLinkLocalUnicast() {
+		adapters, _ := net.Interfaces()
+		for _, a := range adapters {
+			if a.Flags&net.FlagUp == 0 || a.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, _ := a.Addrs()
+			for _, addr := range addrs {
+				ip, _, _ := net.ParseCIDR(addr.String())
+				if ip.To4() != nil && ip.IsLinkLocalUnicast() {
+					d.LocalAddr = &net.TCPAddr{IP: ip}
+					break
+				}
+			}
+			if d.LocalAddr != nil {
+				break
+			}
+		}
+	}
+	c, err := d.Dial("tcp4", endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("ENET / SSH connection failed: %w", err)
+	}
+	c.SetDeadline(time.Now().Add(20 * time.Second))
+	var accepted string
+	cfg := &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.Password(password)},
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			fp := ssh.FingerprintSHA256(key)
+			if accepted != "" {
+				if fp != accepted {
+					return errors.New("SSH key changed during the session")
+				}
+				return nil
+			}
+			if !confirm("Verify this head unit's SSH fingerprint before you continue.\n\n" + endpoint + "\n" + key.Type() + "\n" + fp + "\n\nTrust this key for this connection?") {
+				return errors.New("SSH host key not accepted")
+			}
+			accepted = fp
+			c.SetDeadline(time.Now().Add(20 * time.Second))
+			return nil
+		}}
+	conn, ch, r, err := ssh.NewClientConn(c, endpoint, cfg)
+	if err != nil {
+		c.Close()
+		return nil, fmt.Errorf("SSH handshake or login failed: %w", err)
+	}
+	c.SetDeadline(time.Time{})
+	return &link{c, ssh.NewClient(conn, ch, r)}, nil
+}
+func (l *link) close() { l.client.Close(); l.socket.Close() }
+
+type capture struct {
+	bytes.Buffer
+	limit  int
+	excess bool
+}
+
+func (c *capture) Write(p []byte) (int, error) {
+	n := len(p)
+	if n > c.limit {
+		c.excess = true
+		p = p[:c.limit]
+	}
+	c.limit -= len(p)
+	c.Buffer.Write(p)
+	return n, nil
+}
+func (l *link) run(cmd string, input []byte) ([]byte, error) {
+	l.socket.SetDeadline(time.Now().Add(120 * time.Second))
+	defer l.socket.SetDeadline(time.Time{})
+	s, err := l.client.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	// Use only Write, not bytes.Buffer.ReadFrom, so limits always apply.
+	out := &capture{limit: 32 << 20}
+	diag := &capture{limit: 8192}
+	s.Stdout = writer{out}
+	s.Stderr = writer{diag}
+	if input != nil {
+		s.Stdin = bytes.NewReader(input)
+	}
+	err = s.Run(cmd)
+	if out.excess {
+		return nil, errors.New("Unexpectedly large reply from head unit")
+	}
+	if err != nil {
+		return out.Bytes(), fmt.Errorf("%w %s", err, strings.TrimSpace(diag.String()))
+	}
+	return out.Bytes(), nil
+}
+
+type writer struct{ c *capture }
+
+func (w writer) Write(p []byte) (int, error) { return w.c.Write(p) }

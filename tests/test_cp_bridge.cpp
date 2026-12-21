@@ -114,11 +114,68 @@ static int test_roundabout_bridge() {
     return 0;
 }
 
+static int test_lanes_and_holding_bridge() {
+    cp_bridge_reset();
+    // 0x5204 lane set 1: 2 lanes (left=take, straight=other)
+    std::vector<uint8_t> lp;
+    uint8_t idx1[2] = { 0, 1 };
+    iap2::putTlv(lp, iap2::RGL_INDEX, idx1, 2);
+    {
+        std::vector<uint8_t> g0;
+        uint8_t pos0[2] = { 0, 0 };
+        uint16_t a0 = (uint16_t)(int16_t)(-90);
+        uint8_t ab0[2] = { (uint8_t)(a0 >> 8), (uint8_t)(a0 & 0xFF) };
+        iap2::putTlv(g0, iap2::RGLI_POSITION, pos0, 2);
+        iap2::putTlvU8(g0, iap2::RGLI_STATUS, 2);
+        iap2::putTlv(g0, iap2::RGLI_ANGLES, ab0, 2);
+        iap2::putTlv(g0, iap2::RGLI_HIGHLIGHT, ab0, 2);
+        iap2::putTlv(lp, iap2::RGL_LANE_INFORMATIONS, &g0[0], g0.size());
+    }
+    {
+        std::vector<uint8_t> g1;
+        uint8_t pos1[2] = { 0, 1 };
+        uint8_t ab1[2] = { 0, 0 };
+        uint16_t hl_none = 1000;
+        uint8_t hlb[2] = { (uint8_t)(hl_none >> 8), (uint8_t)(hl_none & 0xFF) };
+        iap2::putTlv(g1, iap2::RGLI_POSITION, pos1, 2);
+        iap2::putTlvU8(g1, iap2::RGLI_STATUS, 0);
+        iap2::putTlv(g1, iap2::RGLI_ANGLES, ab1, 2);
+        iap2::putTlv(g1, iap2::RGLI_HIGHLIGHT, hlb, 2);
+        iap2::putTlv(lp, iap2::RGL_LANE_INFORMATIONS, &g1[0], g1.size());
+    }
+    CHECK_EQ(feed(0x5204, lp), 1);
+
+    std::vector<uint8_t> u = upd(iap2::RS_ROUTE_SET, "Apple Maps", 1, 0, 400);
+    iap2::putTlv(u, iap2::RGU_LANE_CUR_INDEX, idx1, 2);
+    iap2::putTlvU8(u, iap2::RGU_LANE_SHOWING, 1);
+    feed(0x5201, u);
+    feed(0x5202, man(0, IM_LEFT_TURN, "Takovska", 0));
+
+    cp_maneuver_t m;
+    cp_bridge_current(&m);
+    CHECK(m.valid);
+    CHECK_EQ(m.maneuver_index, 0);
+    CHECK_EQ(m.road_is_fallback, 0);
+    CHECK_EQ(m.lane_count, 2);
+    CHECK_EQ(m.lane_kind[0], kombi::LANE_TAKE);
+    CHECK_EQ(m.lane_arrow[0], kombi::DIR_LEFT);
+    CHECK_EQ(m.lane_kind[1], kombi::LANE_OTHER);
+    CHECK_EQ(m.lane_arrow[1], kombi::DIR_STRAIGHT);
+
+    // RS_LOADING sets holding=1, route_state=3
+    feed(0x5201, upd(iap2::RS_LOADING, 0, -1, -1, -1));
+    CHECK(!cp_bridge_guidance_on());
+    CHECK_EQ(cp_bridge_guidance_holding(), 1);
+    CHECK_EQ(cp_bridge_route_state(), iap2::RS_LOADING);
+    return 0;
+}
+
 int main() {
     test_apple_maps_drive();
     test_old_waze_nothing();
     test_non_rg_ignored();
     test_reroute_then_arrive();
     test_roundabout_bridge();
+    test_lanes_and_holding_bridge();
     TEST_RETURN();
 }

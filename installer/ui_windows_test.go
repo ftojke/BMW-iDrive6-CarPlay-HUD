@@ -42,7 +42,19 @@ func TestWindow(t *testing.T) {
 			t.Errorf("expected visible native push button %q, style %#x", caption, style)
 		}
 	}
-	checkWindowRendering(t, win.h, 672, 578)
+	var bounds [4]rect
+	for i, id := range []int{11, 24, 25, 23} {
+		h := win.controls[id]
+		if u("GetParent", h) != win.h {
+			t.Fatalf("button %d is missing from the main window", id)
+		}
+		u("GetWindowRect", h, ptr(&bounds[i]))
+	}
+	actions, backup, compare, diagnostics := bounds[0], bounds[1], bounds[2], bounds[3]
+	if actions.bottom > backup.top || backup.top != compare.top || backup.right > compare.left || compare.bottom > diagnostics.top {
+		t.Fatalf("backup and compare buttons are outside their row: %+v %+v", backup, compare)
+	}
+	checkWindowRendering(t, win.h, 672, 622)
 	if u("IsWindowVisible", win.diag) != 0 {
 		t.Fatal("diagnostics visible on startup")
 	}

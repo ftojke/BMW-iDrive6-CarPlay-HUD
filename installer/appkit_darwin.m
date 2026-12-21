@@ -27,7 +27,7 @@ static void onMain(void (^b)(void)) {
   [rgbc(0xeff4fa) setFill]; NSRectFill(self.bounds);
   [rgbc(0x102540) setFill]; NSRectFill(NSMakeRect(0, 0, 672, 86));
   [rgbc(0x409cff) setFill]; NSRectFill(NSMakeRect(0, 0, 6, 86));
-  [[NSColor whiteColor] setFill]; NSRectFill(NSMakeRect(22, 101, 628, 210));
+  [[NSColor whiteColor] setFill]; NSRectFill(NSMakeRect(22, 101, 628, 254));
   [rgbc(0xb9cce1) setFill];
   for (NSValue *v in @[[NSValue valueWithRect:NSMakeRect(33, 159, 203, 32)], [NSValue valueWithRect:NSMakeRect(245, 159, 76, 32)], [NSValue valueWithRect:NSMakeRect(331, 159, 308, 32)]]) {
     [rgbc(0xb9cce1) setFill]; NSRectFill(v.rectValue);
@@ -71,7 +71,7 @@ static HUDProgress *bar;
 static NSTextView *logV;
 static NSMutableDictionary<NSNumber *, NSButton *> *btns;
 static HUDController *ctl;
-static CGFloat const windowHeight = 578, activityTop = 315, recorderHeight = 136;
+static CGFloat const windowHeight = 622, activityTop = 359, recorderHeight = 136;
 
 static NSTextField *label(NSView *p, NSString *s, NSRect r, CGFloat size, NSFontWeight w, NSColor *c, NSTextAlignment al) {
   NSTextField *t = [NSTextField labelWithString:s];
@@ -157,14 +157,16 @@ void ak_run(const char *version) {
     passF.automaticTextCompletionEnabled = NO;
     passF.contentType = NSTextContentTypeOneTimeCode;  // not a login field: suppress Passwords AutoFill
     label(v, @"Park the car and keep power stable. Disconnect CarPlay before making changes.", NSMakeRect(34, 198, 605, 24), 13, semi, muted, NSTextAlignmentLeft);
-    label(v, @"Record a route or capture Waze banners", NSMakeRect(34, 275, 404, 24), 13, semi, muted, NSTextAlignmentLeft);
+    label(v, @"Record a route or capture Waze banners", NSMakeRect(34, 319, 404, 24), 13, semi, muted, NSTextAlignmentLeft);
     btns = [NSMutableDictionary new];
     button(v, 11, NSMakeRect(34, 225, 116, 43));
     button(v, 12, NSMakeRect(156, 225, 116, 43));
     button(v, 17, NSMakeRect(278, 225, 116, 43));
     button(v, 13, NSMakeRect(400, 225, 116, 43));
     button(v, 14, NSMakeRect(522, 225, 116, 43));
-    button(v, 23, NSMakeRect(456, 266, 182, 43));
+    button(v, 24, NSMakeRect(34, 268, 150, 43));
+    button(v, 25, NSMakeRect(190, 268, 182, 43));
+    button(v, 23, NSMakeRect(456, 311, 182, 43));
 
     recorders = [[HUDRecorderRows alloc] initWithFrame:NSMakeRect(0, activityTop, 672, recorderHeight)];
     recorders.hidden = YES;

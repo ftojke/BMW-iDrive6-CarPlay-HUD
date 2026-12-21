@@ -4,7 +4,7 @@ This is the standalone Windows x64 installer for v0.9.2-beta. The single EXE inc
 
 ## First vehicle test
 
-The installer writes a local Activity-*.log in the installer folder for each action. The worker records progress independently of the window. The log omits credentials, connection details, configuration data and remote error text. The final system backup and compare summaries include the path of the saved file. If the window stalls, keep the unit powered and check the latest log before taking any further action. A missing or incomplete log cannot confirm success.
+The installer writes a local Activity-*.log in the installer folder for each action. The worker records progress independently of the window. The log omits credentials, connection details, configuration data and remote error text. For system backup and compare, the log records stage names and the window shows the final summary with the saved file name. If the window stalls, keep the unit powered and check the latest log before taking any further action. A missing or incomplete log cannot confirm success.
 
 1. Park the car, keep the head unit on stable power and connect ENET. Do not perform an installation while driving.
 2. Enter the head unit IPv4 address, SSH port and password. The default endpoint is 169.254.199.119 on port 22. Verify the server fingerprint with a trusted source before accepting it. The password stays masked for reuse while the window is open. Changing the IP address or port clears it. You can also clear the field or close the installer. The installer does not save the SSH password to disk. Each action uses one SSH connection.
@@ -55,7 +55,7 @@ wsl -d Ubuntu-24.04 -- python3 installer/faults.py
 
 On Windows use Go 1.27.5 and MinGW windres. Run installer/build.ps1 from PowerShell. The script embeds the repository payload, verifies Go modules, runs tests and produces the Windows GUI executable under build/windows-installer. For the optional local simulated lifecycle tests, the original driver capture must be present under p0. The capture is not embedded.
 
-To test the built EXE, run `python installer/smoke.py <exe-path> preview.png` with Pillow installed on the test computer. The test runs a copy in a temporary folder, captures the installer window off-screen, checks all nine button captions for visible text and closes the app without connecting to the vehicle. Python and Pillow are only needed for this test.
+To test the built EXE, run `python installer/smoke.py <exe-path> preview.png` with Pillow installed on the test computer. The test runs a copy in a temporary folder, captures the installer window off-screen, checks the main-window button captions for visible text and closes the app without connecting to the vehicle. Python and Pillow are only needed for this test.
 
 The UI, payload checks, loopback SSH, fault injection and emulated ARM tests do not certify a particular vehicle, its SSH firmware, or antivirus behavior. The EXE is unsigned.
 

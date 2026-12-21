@@ -8,7 +8,7 @@ func TestButtonCaptions(t *testing.T) {
 		11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall",
 		15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording",
 		19: "Stop && download ZIP", 21: "Start recording", 22: "Stop && download ZIP",
-		23: "Additional diagnostics",
+		23: "Additional diagnostics", 24: "Back up system", 25: "Compare with backup",
 	}
 	if len(uiButtons) != len(want) {
 		t.Errorf("%d buttons, want %d", len(uiButtons), len(want))
@@ -21,6 +21,7 @@ func TestButtonCaptions(t *testing.T) {
 	actions := map[int]string{
 		11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram",
 		18: "waze-start", 19: "waze-stop", 21: "rg-start", 22: "rg-stop",
+		24: "backup", 25: "compare",
 	}
 	if len(uiActions) != len(actions) {
 		t.Errorf("%d actions, want %d", len(uiActions), len(actions))
@@ -38,7 +39,7 @@ func TestButtonCaptions(t *testing.T) {
 }
 
 func TestControlEnabledWhileBusy(t *testing.T) {
-	for _, id := range []int{1, 2, 3, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23} {
+	for _, id := range []int{1, 2, 3, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25} {
 		if !controlEnabled(id, false) {
 			t.Errorf("control %d disabled when idle", id)
 		}
@@ -61,7 +62,7 @@ func TestDiagnosticsVisibility(t *testing.T) {
 			t.Errorf("recorder button %d did not close diagnostics", id)
 		}
 	}
-	for _, id := range []int{11, 15, 16, 20} {
+	for _, id := range []int{11, 15, 16, 20, 24, 25} {
 		if diagnosticButton(id) || !diagnosticsVisible(true, id) || diagnosticsVisible(false, id) {
 			t.Errorf("control %d affected diagnostics visibility", id)
 		}

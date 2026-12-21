@@ -69,9 +69,24 @@ func runAction(action, addr, password, folder string, report func(int, string), 
 }
 
 func activityStage(action string, level int, message string) string {
-	switch level {
-	case 4:
+	if level == 4 {
 		return "Connecting"
+	}
+	if action == "backup" || action == "compare" {
+		switch {
+		case level == 10:
+			return "Directory listing complete"
+		case action == "backup" && level == 100:
+			return "System backup saved"
+		case action == "backup":
+			return "Backing up files"
+		case level == 100:
+			return "Compare saved"
+		default:
+			return "Comparing files"
+		}
+	}
+	switch level {
 	case 26:
 		return "Installed state checked"
 	case 36:

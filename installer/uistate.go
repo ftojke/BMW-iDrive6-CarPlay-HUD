@@ -3,19 +3,20 @@ package main
 
 import "strings"
 
-// Platform-neutral UI rules shared with the Windows window: captions, which
+// Platform-neutral UI rules for both native windows: captions, which
 // buttons lock while an action runs, when the password clears, and how worker
 // events become status text. The native shell only draws what this decides.
 
 var uiActions = map[int]string{
 	11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram",
 	18: "waze-start", 19: "waze-stop", 21: "rg-start", 22: "rg-stop",
+	24: "backup", 25: "compare",
 }
 var uiButtons = map[int]string{
 	11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall",
 	15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording",
 	19: "Stop && download ZIP", 21: "Start recording", 22: "Stop && download ZIP",
-	23: "Additional diagnostics",
+	23: "Additional diagnostics", 24: "Back up system", 25: "Compare with backup",
 }
 
 // Lock the endpoint fields, worker actions and diagnostics toggle during a run.

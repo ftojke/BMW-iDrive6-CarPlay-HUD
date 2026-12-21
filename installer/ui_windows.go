@@ -70,14 +70,16 @@ type uiEvent struct {
 var events = make(chan uiEvent, 128)
 
 const (
-	uiMessage  = 0x8001
-	eventTimer = 0x4350
-	navy       = 0x102540
-	ink        = 0x14263c
-	muted      = 0x51667d
-	blue       = 0x075ec3
-	paper      = 0xffffff
-	sky        = 0xeff4fa
+	uiMessage        = 0x8001
+	eventTimer       = 0x4350
+	navy             = 0x102540
+	ink              = 0x14263c
+	muted            = 0x51667d
+	blue             = 0x075ec3
+	paper            = 0xffffff
+	sky              = 0xeff4fa
+	mainWindowHeight = 622
+	activityTop      = 359
 )
 
 type installerUI struct {
@@ -286,27 +288,29 @@ func (w *installerUI) initControls() {
 	for j, i := range []int{11, 12, 17, 13, 14} {
 		w.child(i, "BUTTON", uiButtons[i], 0, 0, 34+j*122, 226, 116, 34, w.small)
 	}
-	w.child(23, "BUTTON", uiButtons[23], 0, 0, 456, 268, 182, 34, w.small)
+	w.child(24, "BUTTON", uiButtons[24], 0, 0, 34, 268, 150, 34, w.small)
+	w.child(25, "BUTTON", uiButtons[25], 0, 0, 190, 268, 182, 34, w.small)
+	w.child(23, "BUTTON", uiButtons[23], 0, 0, 456, 312, 182, 34, w.small)
 	w.child(18, "BUTTON", uiButtons[18], 0, 0, 298, 88, 140, 34, w.small)
 	w.child(19, "BUTTON", uiButtons[19], 0, 0, 444, 88, 182, 34, w.small)
 	w.child(21, "BUTTON", uiButtons[21], 0, 0, 298, 153, 140, 34, w.small)
 	w.child(22, "BUTTON", uiButtons[22], 0, 0, 444, 153, 182, 34, w.small)
-	w.history = w.child(20, "EDIT", "", 0x200000|0x800|0x40|4, 0, 42, 380, 589, 133, w.mono)
-	w.child(15, "BUTTON", uiButtons[15], 0, 0, 522, 531, 116, 30, w.small)
-	w.child(16, "BUTTON", uiButtons[16], 0, 0, 32, 531, 75, 30, w.small)
+	w.history = w.child(20, "EDIT", "", 0x200000|0x800|0x40|4, 0, 42, activityTop+65, 589, 133, w.mono)
+	w.child(15, "BUTTON", uiButtons[15], 0, 0, 522, activityTop+216, 116, 30, w.small)
+	w.child(16, "BUTTON", uiButtons[16], 0, 0, 32, activityTop+216, 75, 30, w.small)
 	w.historyText = "Connect the ENET cable and enter your SSH password.\r\nStart with Check version. Use Test in RAM before installing.\r\n"
 	setText(w.history, w.historyText)
 	u("SetFocus", w.pass)
 }
 func (w *installerUI) draw(dc uintptr) {
-	fill(dc, box(0, 0, 672, 578), sky)
+	fill(dc, box(0, 0, 672, mainWindowHeight), sky)
 	fill(dc, box(0, 0, 672, 86), navy)
 	fill(dc, box(0, 0, 6, 86), 0x409cff)
 	label(dc, "CarPlay HUD", box(32, 11, 400, 38), w.title, paper, 36)
 	label(dc, "BMW   /   NBT Evo     •     iDrive 6", box(34, 50, 410, 21), w.small, 0xbdd3ed, 36)
 	label(dc, version(), box(432, 19, 206, 24), w.medium, paper, 38)
 	label(dc, "Windows installer", box(432, 45, 206, 20), w.small, 0xbdd3ed, 38)
-	fill(dc, box(22, 101, 628, 210), paper)
+	fill(dc, box(22, 101, 628, 254), paper)
 	label(dc, "Head unit", box(34, 107, 210, 26), w.section, ink, 36)
 	label(dc, "SSH  /  root", box(440, 108, 198, 24), w.small, muted, 38)
 	for _, a := range []struct {
@@ -319,15 +323,15 @@ func (w *installerUI) draw(dc uintptr) {
 		fill(dc, field, 0xb9cce1)
 	}
 	label(dc, "Park and keep power stable. Disconnect CarPlay for installation or removal.", box(34, 196, 605, 24), w.small, muted, 36)
-	label(dc, "Record a route or capture Waze banners", box(34, 268, 404, 34), w.small, muted, 36)
-	label(dc, "Activity", box(34, 315, 140, 32), w.section, ink, 36)
-	label(dc, w.status, box(196, 317, 442, 27), w.medium, w.color, 38)
-	fill(dc, box(34, 352, 604, 5), 0xd3deed)
+	label(dc, "Record a route or capture Waze banners", box(34, 312, 404, 34), w.small, muted, 36)
+	label(dc, "Activity", box(34, activityTop, 140, 32), w.section, ink, 36)
+	label(dc, w.status, box(196, activityTop+2, 442, 27), w.medium, w.color, 38)
+	fill(dc, box(34, activityTop+37, 604, 5), 0xd3deed)
 	if w.progress > 0 {
-		fill(dc, box(34, 352, w.progress*604/100, 5), w.color)
+		fill(dc, box(34, activityTop+37, w.progress*604/100, 5), w.color)
 	}
-	fill(dc, box(34, 369, 604, 152), paper)
-	label(dc, "Backups and logs stay on this computer.", box(120, 532, 394, 28), w.small, muted, 36)
+	fill(dc, box(34, activityTop+54, 604, 152), paper)
+	label(dc, "Backups and logs stay on this computer.", box(120, activityTop+217, 394, 28), w.small, muted, 36)
 }
 func drawDiagnostics(dc uintptr) {
 	fill(dc, box(0, 0, 648, 246), sky)
@@ -415,8 +419,9 @@ func createWindow() error {
 	if win.dpi == 0 {
 		win.dpi = 96
 	}
-	if height := int(u("GetSystemMetrics", 1)); height > 0 && height*96 < win.dpi*680 {
-		win.dpi = height * 96 / 680
+	const minScreenHeight = mainWindowHeight + 102
+	if height := int(u("GetSystemMetrics", 1)); height > 0 && height*96 < win.dpi*minScreenHeight {
+		win.dpi = height * 96 / minScreenHeight
 	}
 	win.instance = call(kernel, "GetModuleHandleW", 0)
 	win.status = "Ready"
@@ -427,7 +432,7 @@ func createWindow() error {
 	if u("RegisterClassExW", ptr(&wc)) == 0 {
 		return fmt.Errorf("Window registration failed")
 	}
-	r := box(0, 0, 672, 578)
+	r := box(0, 0, 672, mainWindowHeight)
 	const style = 0x02ca0000
 	u("AdjustWindowRect", ptr(&r), style, 0)
 	width, height := uintptr(r.right-r.left), uintptr(r.bottom-r.top)

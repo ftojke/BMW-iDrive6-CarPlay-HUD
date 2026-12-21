@@ -55,6 +55,15 @@ enum Direction {
     DIR_FORK_RIGHT    = 38
 };
 
+// Use a single diagonal for forks and exits instead of the factory "OUT" glyph for ramps
+// to make the active branch clearer at night. Keep the original direction for maneuver tracking,
+// lane recommendations and the separate High-Guidance renderer.
+inline int nativeManeuverGlyph(int direction) {
+    if (direction == DIR_HIGHWAY_OUT_L || direction == DIR_FORK_LEFT) return DIR_HALF_LEFT;
+    if (direction == DIR_HIGHWAY_OUT_R || direction == DIR_FORK_RIGHT) return DIR_HALF_RIGHT;
+    return direction;
+}
+
 // KOMBI distance unit byte that follows the distance text (read off a J29 HUD by NBT-AAD):
 //   0 km, 1 mi, 3 m, 4 yd, 5 ft.
 enum Unit {
@@ -82,13 +91,14 @@ inline int shortUnitForSystem(UnitSystem sys) {
 
 // One KOMBI lane as the cluster draws it. kind 1 = a lane to take (highlighted), 2 = another lane.
 // arrow uses the same enum as Direction (STRAIGHT_ON 1, HALF_* 2/3, TIGHT_* 4/5, LEFT/RIGHT 6/7,
-// UTURN_* 8/9). One arrow per lane, as in every factory lane model.
+// UTURN_* 8/9). Only the primary is sent to the native KOMBI lane model.
 struct Lane {
     uint8_t kind;
     uint8_t arrow;
-    Lane() : kind(0), arrow(0) {}
-    Lane(uint8_t k, uint8_t a) : kind(k), arrow(a) {}
-    bool operator==(const Lane& o) const { return kind == o.kind && arrow == o.arrow; }
+    uint16_t extra; // bit 1..9: additional allowed directions for the PiP renderer
+    Lane() : kind(0), arrow(0), extra(0) {}
+    Lane(uint8_t k, uint8_t a, uint16_t mask = 0) : kind(k), arrow(a), extra(mask) {}
+    bool operator==(const Lane& o) const { return kind == o.kind && arrow == o.arrow && extra == o.extra; }
 };
 typedef std::vector<Lane> Lanes;
 const uint8_t LANE_TAKE  = 1;
@@ -175,42 +185,33 @@ inline void metricDisplay(int64_t m, std::string& text, int& unit) {
     unit = U_M;
 }
 
-// US imperial display from metres: >=1000 ft (305 m) -> one-decimal miles (>=0.2 mi); below that
-// feet in 10 ft steps under 100 ft, else 50 ft steps; floor 10 ft. Pure integer math
-// (1 mi = 1609.344 m, 1 ft = 0.3048 m).
-inline void imperialFeetDisplay(int64_t m, std::string& text, int& unit) {
-    if (m >= 305) {
+// UK uses tens through 300 m. US uses tens below 100 ft, otherwise fifties.
+// Ratios are in ten-thousandths of a metre (1 ft = 0.3048 m, 1 yd = 0.9144 m).
+inline void imperialDisplay(int64_t m, int short_unit, std::string& text, int& unit) {
+    const bool yards = short_unit == U_YD;
+    if (m >= (yards ? 301 : 305)) {
         int64_t mi_tenths = (m * 10000 + 804672) / 1609344;
         if (mi_tenths < 1) mi_tenths = 1;
         text = fmt1FromMilli(mi_tenths * 100);
         unit = U_MI;
         return;
     }
-    // Round once to the nearest display step using the exact 0.3048 m/ft ratio.
+    const int64_t ratio = yards ? 9144 : 3048;
     const int64_t scaled = (m > 0) ? m * 10000 : 0;
-    const int64_t step = (scaled < 100 * 3048) ? 10 : 50;
-    const int64_t divisor = step * 3048;
+    const int64_t step = (yards || scaled < 100 * ratio) ? 10 : 50;
+    const int64_t divisor = step * ratio;
     int64_t r = ((scaled + divisor / 2) / divisor) * step;
-    if (r < 10) r = 10;
+    if (r < 10 && (!yards || m > 0)) r = 10;
     text = fmtInt(r);
-    unit = U_FT;
+    unit = short_unit;
 }
 
-// UK imperial display from metres: >=0.095 mi (153 m) -> one-decimal miles; below that yards
-// rounded down to 50 yd steps, floor 50 yd. Pure integer math (1 yd = 0.9144 m).
+inline void imperialFeetDisplay(int64_t m, std::string& text, int& unit) {
+    imperialDisplay(m, U_FT, text, unit);
+}
+
 inline void imperialYardsDisplay(int64_t m, std::string& text, int& unit) {
-    if (m >= 153) {
-        int64_t mi_tenths = (m * 10000 + 804672) / 1609344;
-        if (mi_tenths < 1) mi_tenths = 1;
-        text = fmt1FromMilli(mi_tenths * 100);
-        unit = U_MI;
-        return;
-    }
-    int64_t yd = (m > 0) ? ((m * 10000) / 9144) : 0;
-    int64_t r = (yd / 50) * 50;
-    if (r < 50) r = 50;
-    text = fmtInt(r);
-    unit = U_YD;
+    imperialDisplay(m, U_YD, text, unit);
 }
 
 inline void formatDistance(int64_t m, UnitSystem sys, std::string& text, int& unit) {

@@ -34,8 +34,20 @@ typedef struct {
     char     road[128];      /* road to turn into */
     int      lane_count;     /* 0..8 */
     uint8_t  lane_kind[8];   /* 1 take, 2 other */
+    uint16_t lane_extra[8]; /* additional direction bits */
     uint8_t  lane_arrow[8];  /* KOMBI lane arrow enum */
 } cp_maneuver_t;
+
+/* Opt-in diagnostics. Worker drains the queue, receive callbacks never do file I/O. */
+#define CP_TRACE_CAP 32768
+size_t cp_trace_drain(int enabled, char* dst);
+void cp_trace_output(const cp_maneuver_t* raw, const cp_maneuver_t* shown);
+
+/* Apple Maps can repeat an unchanged active maneuver at ~42 s intervals.
+ * Keep the shorter watchdog for loading, rerouting and unsupported apps. */
+static inline int cp_rg_fresh(int tick, int last, int guiding) {
+    return last != 0 && (unsigned)tick - (unsigned)last <= (guiding ? 300u : 150u);
+}
 
 /* Lifecycle: called once when the hook attaches to a fresh iAP2 link session (Identify start), and on teardown. */
 void cp_bridge_reset(void);

@@ -11,6 +11,7 @@
 
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace {
@@ -18,6 +19,27 @@ namespace {
 cp::RgiState g_state;
 pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 bool g_cfgLoaded = false;
+
+bool tracing = false;
+char trace[CP_TRACE_CAP];
+size_t used = 0;
+unsigned dropped = 0;
+char previous[192] = "";
+
+void recordPacket(uint16_t id, const uint8_t* p, size_t n) {
+    if (!tracing || id < 0x5201 || id > 0x5204) return;
+    if (n > (sizeof(trace)-64)/2 || used + 2*n + 64 > sizeof(trace)) {
+        ++dropped;
+        return;
+    }
+    static const char digits[] = "0123456789abcdef";
+    used += snprintf(trace+used, 16, "RG %04x ", (unsigned)id);
+    for (size_t i=0; i<n; ++i) {
+        trace[used++] = digits[p[i] >> 4];
+        trace[used++] = digits[p[i] & 15];
+    }
+    trace[used++] = '\n';
+}
 
 struct Lock {
     Lock()  { pthread_mutex_lock(&g_mu); }
@@ -60,6 +82,37 @@ void fillFromView(const cp::CpView& v, cp_maneuver_t* out) {
 
 } // namespace
 
+extern "C" size_t cp_trace_drain(int enabled, char* dst) {
+    Lock lk;
+    if (!enabled) {
+        tracing = false;
+        used = dropped = 0;
+        previous[0] = 0;
+        return 0;
+    }
+    tracing = true;
+    if (dropped) used += snprintf(trace+used, 48, "DROP %u\n", dropped);
+    memcpy(dst, trace, used);
+    size_t n = used;
+    used = dropped = 0;
+    return n;
+}
+
+extern "C" void cp_trace_output(const cp_maneuver_t* raw, const cp_maneuver_t* shown) {
+    Lock lk;
+    if (!tracing) return;
+    char line[192];
+    int n = snprintf(line, sizeof(line),
+        "OUT idx=%d dir=%d m=%ld display=%.15s unit=%d lanes=%d->%d\n",
+        shown->maneuver_index, shown->direction, shown->has_distance ? shown->distance_m : -1L,
+        shown->dist_text, shown->unit, raw->lane_count, shown->lane_count);
+    if (n <= 0 || n >= (int)sizeof(line) || !strcmp(previous,line)) return;
+    if (used+n+48 > sizeof(trace)) { ++dropped; return; }
+    memcpy(previous,line,n+1);
+    memcpy(trace+used,line,n);
+    used += n;
+}
+
 extern "C" void cp_bridge_reset(void) {
     Lock lk;
     ensureCfgLocked();
@@ -69,6 +122,7 @@ extern "C" void cp_bridge_reset(void) {
 extern "C" int cp_bridge_on_message(uint16_t msgid, const uint8_t* params, size_t len) {
     Lock lk;
     ensureCfgLocked();
+    recordPacket(msgid, params, len);
     return g_state.onMessage(msgid, params, len) ? 1 : 0;
 }
 
@@ -103,6 +157,7 @@ extern "C" void cp_bridge_current(cp_maneuver_t* out) {
         for (size_t i = 0; i < lanes.size(); ++i) {
             out->lane_kind[i] = lanes[i].kind;
             out->lane_arrow[i] = lanes[i].arrow;
+            out->lane_extra[i] = lanes[i].extra;
         }
     }
 }

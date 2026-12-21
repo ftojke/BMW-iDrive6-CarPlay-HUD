@@ -55,6 +55,9 @@ typedef struct {
     char     dist_text[16];   /* formatted distance number without unit, e.g. "120", "1.4" */
     char     road[128];       /* UTF-8 street / exit name */
     uint32_t seq_end;         /* must match seq_begin */
+    /* Optional trailer. Keep the v1 prefix and its seq_end for older readers. */
+    uint16_t lane_extra[8];
+    uint32_t extra_seq;
 } cp_hg_state_t;
 
 #ifdef __cplusplus

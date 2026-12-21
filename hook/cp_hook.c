@@ -184,7 +184,7 @@ void cp_main_log(const char* s) {
     static cp_log_sink_t sink = CP_LOG_INIT;
     const char* p = getenv("NBT_CARPLAY_LOG");
     if (!p) return;
-    cp_log_write(&sink, p, CP_MAIN_LOG_PATH, CP_MAIN_LOG_MAX, waze_monotonic_ms(), 0, s);
+    cp_log_write(&sink, p, CP_MAIN_LOG_PATH, CP_MAIN_LOG_MAX, waze_monotonic_ms(), 1, s);
 }
 
 static void log_line(const char* s) { cp_main_log(s); }
@@ -454,7 +454,7 @@ static int waze_read_maneuver(cp_maneuver_t* out) {
     if (!f) return 0;
     n = fread(&st, 1, sizeof(st), f);
     fclose(f);
-    if (n != sizeof(st)) return 0;
+    if (n != sizeof(st) && n != CP_WAZE_BASE_SIZE) return 0;
     if (st.magic != CP_WAZE_STATE_MAGIC || st.version != CP_WAZE_STATE_VERSION) return 0;
     if (!st.valid) return 0;
     now_ms = waze_monotonic_ms();
@@ -470,12 +470,54 @@ static int waze_read_maneuver(cp_maneuver_t* out) {
     out->distance_m      = (long)st.distance_m;
     strncpy(out->dist_text, st.dist_text, sizeof(out->dist_text) - 1);
     strncpy(out->road, st.road, sizeof(out->road) - 1);
+    out->lane_count = cp_waze_lane_count(&st, n);
+    if (out->lane_count) {
+        memcpy(out->lane_kind, st.lane_kind, (size_t)out->lane_count);
+        memcpy(out->lane_arrow, st.lane_arrow, (size_t)out->lane_count);
+    }
     return 1;
 }
 
 #define CP_GUIDANCE_GAP_MS       8000  /* keep HUD/KOMBI arrow across brief route_state=0/Loading reroute blips */
 #define CP_UNKNOWN_INIT_WAIT_MS  3000  /* wait for 0x5202 maneuver details before first arrow */
 #define CP_UNKNOWN_SHOWN_WAIT_MS 8000  /* keep shown arrow while waiting for next maneuver's 0x5202 */
+
+/* Both files are created only by the installer. Never create or truncate a capture.
+ * Timestamps mark the worker flush (normally 200 ms), not packet arrival. */
+static void trace_tick(int64_t now) {
+    static char batch[CP_TRACE_CAP + 80];
+    static int active;
+    const char* flag = "/dev/shmem/cphud_rg.on";
+    const int limit = 1024*1024;
+    if (!active && H.tick % 5) return;
+    if (access(flag, F_OK) != 0) {
+        if (active) cp_trace_drain(0, NULL);
+        active = 0;
+        return;
+    }
+    int prefix = snprintf(batch, 80, "T %lld pid=%ld\n", (long long)now, (long)getpid());
+    size_t n = cp_trace_drain(1, batch+prefix);
+    if (!n && active) return;
+    active = 1;
+    int flags = O_WRONLY | O_NONBLOCK;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = open("/dev/shmem/cphud_rg.log", flags);
+    int ok = 0;
+    if (fd >= 0) {
+        off_t pos = lseek(fd, 0, SEEK_END);
+        if (pos >= 0 && pos <= limit - prefix - (int)n && access(flag,F_OK)==0)
+            ok = write(fd, batch, prefix+n) == (ssize_t)(prefix+n);
+        close(fd);
+    }
+    if (!ok) {
+        unlink(flag);
+        cp_trace_drain(0, NULL);
+        active = 0;
+        log_line("RG recorder stopped: size limit or write failure");
+    }
+}
 
 static void* worker_main(void* arg) {
     int kombi_ready = 0, was_on = 0; /* 0=off, 1=native iAP2, 2=Waze screen capture */
@@ -492,6 +534,7 @@ static void* worker_main(void* arg) {
         usleep(200 * 1000);
         H.tick++;
         now_ms = waze_monotonic_ms();
+        trace_tick(now_ms);
         if (H.dryrun) {
             /* Stage A: observe only. No 0x5200, no KOMBI connection, no maneuver push. */
             waze_set_ctl(0);
@@ -565,8 +608,9 @@ static void* worker_main(void* arg) {
              * sourceSupportsRG=YES (Apple Maps / Google Maps) pauses it immediately (0% capture CPU). */
             static char last_src[160] = "";
             char nm[128]; int known = 0, sup = 0; char cur[160];
-            int rg_fresh = (H.last_rg_tick != 0) && ((H.tick - H.last_rg_tick) <= 150);  /* 150*200ms = 30s */
-            int raw_guid_on  = cp_bridge_guidance_on() && rg_fresh;
+            int guiding = cp_bridge_guidance_on();
+            int rg_fresh = cp_rg_fresh(H.tick, H.last_rg_tick, guiding); /* 200 ms ticks */
+            int raw_guid_on  = guiding && rg_fresh;
             int raw_holding  = cp_bridge_guidance_holding() && rg_fresh;
             int rs           = cp_bridge_route_state();
             int native_gap   = 0;
@@ -725,7 +769,7 @@ static void* worker_main(void* arg) {
                 cp_kombi_clear();
                 if (was_on == 2) log_line("guidance cleared (Waze)");
                 else             log_line(rg_fresh ? "guidance cleared"
-                                                   : "guidance cleared (no RG update for 30s: nav app closed)");
+                                                   : "guidance cleared (route guidance update timeout)");
                 was_on = 0;
                 last_waze_man[0] = '\0';
             }
@@ -884,7 +928,7 @@ static void cp_hook_init(void) {
      * objects are constructed (init_array order across translation units). g_state is default-constructed
      * clean by its own init_array entry, and the worker only reads it after a delay, by which point dlopen
      * has finished running every init_array entry. Touching it now null-derefs the not-yet-built std::string. */
-    log_line("cp_hook: armed for CarPlay Wi-Fi instance");
+    log_fmt("cp_hook: armed for CarPlay Wi-Fi instance pid=%ld", (long)getpid());
     log_line(cp_send5200_enabled() ? "cp_hook: mode=ACTIVE (0x5200 send + ctx seam)"
                                    : "cp_hook: mode=PASSIVE (read-only, no driver locking/send)");
     pthread_create(&H.worker, 0, worker_main, 0);
@@ -892,5 +936,9 @@ static void cp_hook_init(void) {
 
 __attribute__((destructor))
 static void cp_hook_fini(void) {
-    if (H.worker) { H.quit = 1; pthread_join(H.worker, 0); }
+    if (H.worker) {
+        log_fmt("cp_hook: unloading pid=%ld", (long)getpid());
+        H.quit = 1;
+        pthread_join(H.worker, 0);
+    }
 }

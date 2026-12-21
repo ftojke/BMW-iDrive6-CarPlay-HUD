@@ -1011,7 +1011,7 @@ public:
           pip_attached_on_graph_(false), in_gs3_mode_(false), in_gs3_display_(false),
           gs3_exit_ms_(0),
           last_dir_(-1), last_unit_(-1), last_pos_m_(-1.0),
-          pic_seq_(0), shown_bar_(1.0f), last_posted_bar_(-1.0f),
+          pic_seq_(0), last_posted_bar_(-1.0f),
           last_post_ms_(0), last_b006_dist_ms_(0) {}
 
     ~HgRuntime() { clearRoute(); }
@@ -1074,30 +1074,31 @@ public:
             }
         }
 
+        cp::kombi::Lanes overlay;
+        if (want_gs3 && !st.arrival && st.lane_count > 0 && st.lane_count <= 8) {
+            for (int i=0; i<st.lane_count; ++i)
+                overlay.push_back(cp::kombi::Lane(st.lane_kind[i], st.lane_arrow[i], st.lane_extra[i]));
+            if (!cp::hg::canDrawLanes(overlay)) overlay.clear();
+        }
         // When entering/updating GS 3, render & post the arrow to Display 1 BEFORE telling 0xB006
         // to attach 0x02000000 so Display 1 is never blank when KOMBI switches into GS 3.
         if (want_gs3) {
             gs3_exit_ms_ = 0;
-            float target_bar = (float)st.distance_m / (float)threshold_m_;
-            if (target_bar < 0.0f) target_bar = 0.0f;
-            if (target_bar > 1.0f) target_bar = 1.0f;
+            const float target_bar = cp::hg::turnBarFill(st.distance_m, threshold_m_);
+            const float shown = bar_.update(target_bar, now, in_gs3_mode_ && same_maneuver);
 
-            if (!in_gs3_mode_ || !same_maneuver || (target_bar - shown_bar_) > 0.15f) {
-                shown_bar_ = target_bar;
-            } else {
-                shown_bar_ += (target_bar - shown_bar_) * 0.55f;
-            }
-
-            bool bar_changed = fabsf(shown_bar_ - last_posted_bar_) >= 0.004f;
+            bool bar_changed = fabsf(shown - last_posted_bar_) >= 0.004f ||
+                               (shown != last_posted_bar_ && !bar_.moving(now));
             bool cadence_due = (now - last_post_ms_) >= 250;
-            if (!in_gs3_display_ || !in_gs3_mode_ || !same_maneuver || sink_switched || bar_changed || cadence_due) {
+            if (!in_gs3_display_ || !in_gs3_mode_ || !same_maneuver || sink_switched || bar_changed || cadence_due || overlay != posted_lanes_) {
                 cp::hg::RenderParams rp;
                 rp.direction       = st.direction;
                 rp.roundabout_exit = st.roundabout_exit;
                 rp.has_exit_angle  = (st.has_exit_angle != 0);
                 rp.exit_angle      = st.exit_angle;
                 rp.arrival         = (st.arrival != 0);
-                rp.bar_ratio       = shown_bar_;
+                rp.bar_ratio       = shown;
+                rp.lanes           = overlay;
 
                 unsigned meta = (sink_.sink().kind == cp::hg::SINK_HUD)
                                     ? cp::hg::META_HUD_MAP
@@ -1111,7 +1112,7 @@ public:
                     want_gs3 = false;
                 } else {
                     in_gs3_display_ = true;
-                    last_posted_bar_ = shown_bar_;
+                    last_posted_bar_ = shown;
                     last_post_ms_ = now;
                 }
             }
@@ -1122,6 +1123,18 @@ public:
         }
         in_gs3_mode_ = want_gs3;
 
+        // Suppress the native row only after the PiP was successfully posted.
+        if (!want_gs3) overlay.clear();
+        if (overlay != posted_lanes_) {
+            char msg[96];
+            unsigned combined = 0;
+            for (size_t i=0; i<overlay.size(); ++i) if (overlay[i].extra) ++combined;
+            snprintf(msg, sizeof(msg), "hg: PiP lanes %u -> %u, combined=%u",
+                     (unsigned)posted_lanes_.size(), (unsigned)overlay.size(), combined);
+            hg_log(log_path_, msg);
+            posted_lanes_ = overlay;
+        }
+
         // 4. Push 0xB006 Guidance graph / surgical PiP toggle / distance + route position update.
         // Only attach 0x02000000 while want_gs3 is true (with KOMBI thr[2] = threshold_m_ + 60 so KOMBI
         // never hovers on its internal threshold edge); in GS 2, 0x07 carries 0xFFFFFFFF so KOMBI stays
@@ -1130,7 +1143,7 @@ public:
         bool attach_pip = want_gs3;
         double kombi_thr_m = (double)(threshold_m_ + 60);
         nbt::kombinav::KombiLanes lanes;
-        for (int i = 0; i < st.lane_count && i < 8; ++i) {
+        for (int i = 0; overlay.empty() && i < st.lane_count && i < 8; ++i) {
             lanes.push_back(nbt::kombinav::KombiLane(st.lane_kind[i], st.lane_arrow[i]));
         }
         const nbt::kombinav::KombiLanes* lp = lanes.empty() ? 0 : &lanes;
@@ -1142,6 +1155,7 @@ public:
             if (cp::hg::buildPipToggleUpdateFrames(graph_, attach_pip, kombi_thr_m, dist, unit, pos_m, tframes) &&
                 client_.send(tframes, &detail) == nbt::kombinav::KombiClient::kOk) {
                 pip_attached_on_graph_ = attach_pip;
+                lane_refresh_.graphSent(!lanes.empty());
                 last_dist_ = dist;
                 last_unit_ = unit;
                 last_pos_m_ = pos_m;
@@ -1155,16 +1169,18 @@ public:
             blankAfterGs2Settled(now);
             bool text_same = (dist == last_dist_ && unit == last_unit_);
             bool pos_same  = fabs(pos_m - last_pos_m_) < 0.5;
-            // Refresh 0x11 route position at 1 Hz while lanes are active so G30 KOMBI keeps the lane
-            // row lit even when the car is stopped at a traffic light.
-            bool lane_keepalive_due = !lanes.empty() && (now - last_b006_dist_ms_) >= 1000;
+            bool lane_keepalive_due = lane_refresh_.due(!lanes.empty(), now - last_b006_dist_ms_);
             if (text_same && pos_same && !lane_keepalive_due) return;
             // Throttle pure sub-text position updates to 250 ms
             if (text_same && !lane_keepalive_due && (now - last_b006_dist_ms_) < 220) return;
 
             std::vector<nbt::kombinav::Frame> frames;
-            if (!cp::hg::buildDistanceUpdateFrames(graph_, dist, unit, pos_m, frames)) return;
+            if (text_same && pos_same && lane_keepalive_due) {
+                // Refresh only the lane evaluator, without replaying distance and state.
+                if (!graph_.position(pos_m, frames)) return;
+            } else if (!cp::hg::buildDistanceUpdateFrames(graph_, dist, unit, pos_m, frames)) return;
             if (client_.send(frames, &detail) == nbt::kombinav::KombiClient::kOk) {
+                lane_refresh_.positionSent();
                 last_dist_ = dist;
                 last_unit_ = unit;
                 last_pos_m_ = pos_m;
@@ -1173,9 +1189,10 @@ public:
             return;
         }
 
+        const int glyph = cp::kombi::nativeManeuverGlyph(st.direction);
         if (route_shown_ && inplace_ok_) {
             std::vector<nbt::kombinav::Frame> frames;
-            if (graph_.maneuver(st.direction, road, dist, unit, frames, lp)) {
+            if (graph_.maneuver(glyph, road, dist, unit, frames, lp)) {
                 cp::hg::patchGraphForHg(graph_, frames, attach_pip, kombi_thr_m, pos_m, true);
                 nbt::kombinav::KombiClient::Result r = client_.send(frames, &detail);
                 if (r == nbt::kombinav::KombiClient::kOk) {
@@ -1184,7 +1201,7 @@ public:
                     last_dist_ = dist;
                     last_unit_ = unit;
                     last_pos_m_ = pos_m;
-                    last_lanes_ = lanes;
+                    recordLaneGraph(lanes);
                     pip_attached_on_graph_ = attach_pip;
                     last_b006_dist_ms_ = now;
                     blankAfterGs2Settled(now);
@@ -1200,7 +1217,7 @@ public:
         }
 
         std::vector<nbt::kombinav::Frame> frames;
-        if (!graph_.start(st.direction, road, dist, unit, frames, lp)) return;
+        if (!graph_.start(glyph, road, dist, unit, frames, lp)) return;
         cp::hg::patchGraphForHg(graph_, frames, attach_pip, kombi_thr_m, pos_m, false);
         if (client_.send(frames, &detail) == nbt::kombinav::KombiClient::kOk) {
             route_shown_ = true;
@@ -1209,7 +1226,7 @@ public:
             last_dist_ = dist;
             last_unit_ = unit;
             last_pos_m_ = pos_m;
-            last_lanes_ = lanes;
+            recordLaneGraph(lanes);
             pip_attached_on_graph_ = attach_pip;
             last_b006_dist_ms_ = now;
             blankAfterGs2Settled(now);
@@ -1235,6 +1252,7 @@ public:
         last_road_.clear();
         last_dist_.clear();
         last_lanes_.clear();
+        posted_lanes_.clear();
         if (had_any) {
             hg_log(log_path_, "hg: yielded to BMW factory navigation (PiP released, 0xB006 untouched)");
         }
@@ -1265,11 +1283,24 @@ public:
         last_road_.clear();
         last_dist_.clear();
         last_lanes_.clear();
+        posted_lanes_.clear();
     }
 
     bool isRouteShown() const { return route_shown_; }
+    int nextPollMs() const { return in_gs3_mode_ && bar_.moving(mono_ms()) ? 60 : 120; }
 
 private:
+    void recordLaneGraph(const nbt::kombinav::KombiLanes& lanes) {
+        if (!lanes.empty() || !last_lanes_.empty()) {
+            char msg[80];
+            snprintf(msg, sizeof(msg), "hg: lane graph %u -> %u, GS %d",
+                     (unsigned)last_lanes_.size(), (unsigned)lanes.size(), in_gs3_mode_ ? 3 : 2);
+            hg_log(log_path_, msg);
+        }
+        last_lanes_ = lanes;
+        lane_refresh_.graphSent(!lanes.empty());
+    }
+
     // Blanks Display 1 only AFTER 0xB006 has detached 0x02000000 and KOMBI has had >= 600 ms to
     // finish transitioning back to its native GS 2 arrow (prevents any blank-arrow gap).
     void blankAfterGs2Settled(int64_t now) {
@@ -1366,9 +1397,11 @@ private:
     std::string last_road_;
     std::string last_dist_;
     nbt::kombinav::KombiLanes last_lanes_;
+    cp::kombi::Lanes posted_lanes_;
+    cp::hg::LaneRefresh lane_refresh_;
 
     unsigned pic_seq_;
-    float shown_bar_;
+    cp::hg::TurnBar bar_;
     float last_posted_bar_;
     int64_t last_post_ms_;
     int64_t last_b006_dist_ms_;
@@ -1382,11 +1415,15 @@ static bool read_hg_state(cp_hg_state_t& out) {
         cp_hg_state_t tmp;
         memset(&tmp, 0, sizeof(tmp));
         ssize_t n = pread(fd, &tmp, sizeof(tmp), 0);
-        if (n == (ssize_t)sizeof(tmp) &&
+        const size_t prefix = offsetof(cp_hg_state_t, lane_extra);
+        if ((n == (ssize_t)sizeof(tmp) || n == (ssize_t)prefix ||
+             n == (ssize_t)((prefix+7u) & ~(size_t)7u)) &&
             tmp.magic == CP_HG_STATE_MAGIC &&
             tmp.version == CP_HG_STATE_VERSION &&
             tmp.seq_begin != 0 &&
             tmp.seq_begin == tmp.seq_end) {
+            if (n != (ssize_t)sizeof(tmp) || tmp.extra_seq != tmp.seq_begin)
+                memset(tmp.lane_extra, 0, sizeof(tmp.lane_extra));
             out = tmp;
             ok = true;
             break;
@@ -1494,7 +1531,7 @@ int main(int argc, char** argv) {
         rp.direction = (argc >= 4) ? atoi(argv[3]) : (int)cp::kombi::DIR_RIGHT;
         long dm = (argc >= 5) ? atol(argv[4]) : 90L;
         rp.roundabout_exit = (argc >= 6) ? atoi(argv[5]) : 0;
-        rp.bar_ratio = (float)dm / 220.0f;
+        rp.bar_ratio = cp::hg::turnBarFill(dm, cp::hg::kDefaultHgThresholdM);
         std::vector<uint8_t> inset((size_t)277 * 160 * 4, 0);
         cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
         return save_ppm_from_bgra(argv[2], &inset[0], 277, 160, 277 * 4) ? 0 : 1;
@@ -1574,12 +1611,21 @@ int main(int argc, char** argv) {
 
         if (owner_alive && st.active == CP_HG_ACTIVE_GUIDING) {
             rt.stepManeuver(st);
-            sleep_ms(120);
+            sleep_ms(rt.nextPollMs());
         } else if (have && st.active == CP_HG_ACTIVE_YIELD) {
             rt.yieldRoute();
             sleep_ms(150);
         } else {
             if (rt.isRouteShown()) {
+                if (!have) {
+                    hg_log(CP_HG_LOG_PATH, "hg: guidance state unavailable");
+                } else if (!owner_alive) {
+                    char msg[96];
+                    snprintf(msg, sizeof(msg), "hg: guidance owner pid=%ld no longer running", (long)st.owner_pid);
+                    hg_log(CP_HG_LOG_PATH, msg);
+                } else {
+                    hg_log(CP_HG_LOG_PATH, "hg: guidance cleared by owner");
+                }
                 rt.clearRoute();
             }
             sleep_ms(150);

@@ -14,6 +14,17 @@ The Windows installer writes a local Activity-*.log in the installer folder for 
 
 **Download logs** reads available navigation logs and the mount entry. Inspect the local ZIP for private information before sharing it. An absent flag in the text output of mount does not establish the volume mode.
 
+## Waze recorder
+
+Only one recorder can be enabled at a time. Stop and download the current session before switching. Closing the diagnostics window leaves recording enabled.
+
+1. With Waze HUD support already installed, park near the route you want to test. Connect ENET, enter your SSH password, open **Additional diagnostics** and select **Start recording** in the Waze row. You can disconnect ENET after confirmation.
+2. Use Waze full screen in CarPlay. The recorder saves up to 60 banner images in `/var/opt/aa-cp/waze_rec`. It stays enabled across restarts. Starting again keeps previous images and does not reset the limit.
+3. Once parked, reconnect ENET, reopen **Additional diagnostics** and select **Stop & download ZIP**. This stops recording without a remount or reboot. If the transfer fails, reconnect and use the same button to retry. Captures are removed from the unit only after the installer verifies the local ZIP. An empty session creates no ZIP.
+4. Select **Open folder** and review `Waze-Debug-*.zip` before sharing. It can contain route details in banner images, OCR results and navigation logs. Share only the diagnostic ZIP you reviewed.
+
+## Installation and removal
+
 **Install / Update** and **Uninstall** require explicit confirmation. Disconnect CarPlay before either operation and keep it disconnected until the final result. The installer checks the Wi-Fi transport before prompting, again under the installation lock and immediately before enabling writes. A running CarPlay process or an inconclusive check stops the operation. A recognized Bluetooth-only instance is allowed. These checks cannot prevent the phone from reconnecting after the last check. Keep the unit powered and the cable connected until the final result. After a verified change, restart the head unit before reconnecting CarPlay. Uninstall restores the original executable, restores the original configuration if available and removes the known HUD payload. Unrelated files and empty directories may remain.
 
 **Open folder** opens the user-only folder under LocalAppData/CarPlay HUD/Installer. Backups contain the original executable and configuration, not every file on the system. They are not encrypted. The app never uploads logs or backups to a third party.
@@ -41,3 +52,11 @@ On Windows use Go 1.27.5 and MinGW windres. Run installer/build.ps1 from PowerSh
 To test the built EXE, run `python installer/smoke.py <exe-path> preview.png` with Pillow installed on the test computer. The test runs a copy in a temporary folder, captures the installer window off-screen, checks all seven button captions for visible text and closes the app without connecting to the vehicle. Python and Pillow are only needed for this test.
 
 The UI, payload checks, loopback SSH, fault injection and emulated ARM tests do not certify a particular vehicle, its SSH firmware, or antivirus behavior. The EXE is unsigned.
+
+## Apple Maps and Google Maps recorder
+
+Install the matching HUD build. While parked, connect ENET, open **Additional diagnostics** and select **Start recording** in the Apple Maps / Google Maps row. Wait two seconds, then start a new route so the initial maneuvers are included. ENET can be disconnected. Reconnect while parked, reopen **Additional diagnostics** and choose **Stop & download ZIP** in the same row before the head unit turns off. The head unit stores up to 1 MiB in RAM. If the transfer fails, retry before power-off.
+
+Keep Navigation-Debug ZIPs private. Raw navigation packets may include destinations, street names and other location information, even when the text appears as hex. No automatic upload occurs.
+
+Run `python tools/rgi_decode.py --route <zip-path>` from the repository root. Each T line gives the monotonic time in milliseconds and PID when the worker flushed a batch. RG lines contain the message ID and raw parameters. OUT shows changes to the intended display after stabilization, including lane counts before and after filtering. DROP indicates skipped events. Compare against cphud.log and cphud_hg.log for timeouts and lane graph changes. The trace cannot verify what the physical HUD displayed.

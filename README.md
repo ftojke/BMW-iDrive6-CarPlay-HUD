@@ -34,12 +34,14 @@ Both methods require an ENET connection and SSH access already enabled on the he
 ### Turn-by-Turn Guidance
 - Shows turn arrows, roundabout exits, distance, and street names on the HUD or cluster.
 - Keeps arrows stable when the app recalculates a route.
+- RC3 shows short Apple Maps instructions when they include the complete road name. For generic instructions, the street name stays visible.
 
 ![Turn left onto Park Avenue in 350 m or exit right onto Airport Road in 600 m](assets/turn-arrows-a49f42ff.png)
 
 ### High-Guidance View and Progress Bar
 - Switches the HUD to the High-Guidance view when a turn is within 220 m.
-- Shows a perspective road graphic, large turn arrows, roundabout exit numbers, and a live countdown bar.
+- Shows a perspective road graphic, turn arrows, roundabout exit numbers and a live countdown bar.
+- In RC3, supported High Guidance layouts show the recommended lane direction in white and additional permitted directions in grey when CarPlay provides them. Compact mode and unsupported rows use BMW's single arrow per lane.
 - Uses a pure black background so the graphic stays transparent on the windshield.
 - Works with Apple Maps, Google Maps, Yandex Navi, and Waze.
 - Uses 0% CPU when no route is active.
@@ -50,6 +52,7 @@ Both methods require an ENET connection and SSH access already enabled on the he
 ### Waze Support
 - Reads the Waze turn banner on the screen in Day and Night modes.
 - Works in full-screen view and in CarPlay Dashboard split view.
+- In full-screen Waze, the HUD or cluster can show lane recommendations when the banner displays a clear row of arrows. The reader needs two matching frames. For lanes with several directions it uses the highlighted arrow. Dashboard split view shows the maneuver without lane recommendations.
 - Shows turns, forks, highway exits, U-turns, arrival, roundabouts with exit numbers, distance, and street names.
 - Starts automatically when Waze resumes a route after a car restart.
 - Uses 0% capture CPU when Apple Maps, Google Maps, or Yandex Navi is active.

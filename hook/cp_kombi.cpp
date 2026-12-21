@@ -62,7 +62,7 @@ int          g_stabExit   = 0;
 int          g_stabHasAng = 0;
 int          g_stabAng    = 0;
 std::string  g_stabRoad;
-KombiLanes   g_stabLanes;
+cp::kombi::Lanes g_stabLanes;
 int64_t      g_lastManChangeMs  = 0;
 int64_t      g_lastLaneChangeMs = 0;
 bool         g_candManValid  = false;
@@ -70,7 +70,7 @@ int          g_candDir       = -1;
 std::string  g_candRoad;
 int          g_candManTicks  = 0;
 bool         g_candLaneValid = false;
-KombiLanes   g_candLanes;
+cp::kombi::Lanes g_candLanes;
 int          g_candLaneTicks = 0;
 bool         g_lanesGone     = false;
 int64_t      g_lanesGoneMs   = 0;
@@ -126,7 +126,9 @@ void resetStabilizer() {
 
 void stabilizeManeuver(const cp_maneuver_t& in, cp_maneuver_t& out, int64_t now_ms) {
     out = in;
-    KombiLanes inLanes = toLanes(&in);
+    cp::kombi::Lanes inLanes;
+    for (int i = 0; i < in.lane_count && i < 8; ++i)
+        inLanes.push_back(cp::kombi::Lane(in.lane_kind[i], in.lane_arrow[i], in.lane_extra[i]));
 
     if (!g_stabActive || in.maneuver_index < 0 || in.maneuver_index != g_stabManIdx) {
         g_stabActive       = (in.maneuver_index >= 0);
@@ -223,9 +225,11 @@ void stabilizeManeuver(const cp_maneuver_t& in, cp_maneuver_t& out, int64_t now_
     out.lane_count = (int)(g_stabLanes.size() <= 8 ? g_stabLanes.size() : 8);
     memset(out.lane_kind,  0, sizeof(out.lane_kind));
     memset(out.lane_arrow, 0, sizeof(out.lane_arrow));
+    memset(out.lane_extra, 0, sizeof(out.lane_extra));
     for (int i = 0; i < out.lane_count; ++i) {
         out.lane_kind[i]  = g_stabLanes[(size_t)i].kind;
         out.lane_arrow[i] = g_stabLanes[(size_t)i].arrow;
+        out.lane_extra[i] = g_stabLanes[(size_t)i].extra;
     }
 }
 
@@ -238,7 +242,8 @@ bool samePublishedMan(const cp_maneuver_t& a, const cp_maneuver_t& b) {
         return false;
     }
     for (int i = 0; i < a.lane_count && i < 8; ++i) {
-        if (a.lane_kind[i] != b.lane_kind[i] || a.lane_arrow[i] != b.lane_arrow[i]) return false;
+        if (a.lane_kind[i] != b.lane_kind[i] || a.lane_arrow[i] != b.lane_arrow[i] ||
+            a.lane_extra[i] != b.lane_extra[i]) return false;
     }
     return strcmp(a.dist_text, b.dist_text) == 0 && strcmp(a.road, b.road) == 0;
 }
@@ -273,6 +278,7 @@ void publishHgState(const cp_maneuver_t* m, uint16_t active_mode, int64_t now_ms
         for (int i = 0; i < st.lane_count; ++i) {
             st.lane_kind[i]  = m->lane_kind[i];
             st.lane_arrow[i] = m->lane_arrow[i];
+            st.lane_extra[i] = m->lane_extra[i];
         }
         strncpy(st.dist_text, m->dist_text, sizeof(st.dist_text) - 1);
         strncpy(st.road, m->road, sizeof(st.road) - 1);
@@ -280,7 +286,7 @@ void publishHgState(const cp_maneuver_t* m, uint16_t active_mode, int64_t now_ms
     } else {
         memset(&g_lastHgMan, 0, sizeof(g_lastHgMan));
     }
-    st.seq_end = seq;
+    st.seq_end = st.extra_seq = seq;
 #ifndef _WIN32
     int fd = open(CP_HG_STATE_PATH, O_WRONLY | O_CREAT, 0666);
     if (fd >= 0) {
@@ -326,7 +332,7 @@ void resetDirectKombiTracking() {
 
 void feedLanePositionIfDue(const cp_maneuver_t& m, int64_t now_ms, bool force) {
     if (!g_client || !g_graph || g_lastLanes.empty()) return;
-    if (!force && (now_ms - g_lastPosFeedMs) < 1000) return;
+    if (!force && (now_ms - g_lastPosFeedMs) < 250) return;
     double pos = 0.0;
     if (!g_graph->feedPosition(m.has_distance != 0 && m.distance_m >= 0, (double)m.distance_m, pos)) return;
     std::vector<Frame> pf;
@@ -372,6 +378,11 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* raw_m) {
     int64_t now_ms = kombiMonoMs();
     cp_maneuver_t eff;
     stabilizeManeuver(*raw_m, eff, now_ms);
+    // Keep the cached name for the approach, suppress only distant turn labels.
+    if (eff.has_distance && !eff.arrival && !eff.road_is_fallback &&
+        eff.distance_m > (eff.unit == cp::kombi::U_MI ? 1609 : 1500))
+        eff.road[0] = 0;
+    cp_trace_output(raw_m, &eff);
     const cp_maneuver_t* m = &eff;
 
     publishHgState(m, CP_HG_ACTIVE_GUIDING, now_ms);
@@ -431,7 +442,8 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* raw_m) {
         return;
     }
 
-    if (g_shown && g_inplaceOk && g_graph->maneuver(m->direction, road, dist, unit, frames, lp)) {
+    const int glyph = cp::kombi::nativeManeuverGlyph(m->direction);
+    if (g_shown && g_inplaceOk && g_graph->maneuver(glyph, road, dist, unit, frames, lp)) {
         KombiClient::Result r = g_client->send(frames, &detail);
         if (r == KombiClient::kOk) {
             g_lastDir   = m->direction;
@@ -450,7 +462,7 @@ extern "C" void cp_kombi_send(const cp_maneuver_t* raw_m) {
         }
     }
 
-    if (!g_graph->start(m->direction, road, dist, unit, frames, lp)) return;
+    if (!g_graph->start(glyph, road, dist, unit, frames, lp)) return;
     if (g_client->send(frames, &detail) == KombiClient::kOk) {
         g_shown     = true;
         g_lastDir   = m->direction;

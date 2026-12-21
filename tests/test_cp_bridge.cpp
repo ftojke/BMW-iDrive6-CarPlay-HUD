@@ -127,7 +127,8 @@ static int test_lanes_and_holding_bridge() {
         uint8_t ab0[2] = { (uint8_t)(a0 >> 8), (uint8_t)(a0 & 0xFF) };
         iap2::putTlv(g0, iap2::RGLI_POSITION, pos0, 2);
         iap2::putTlvU8(g0, iap2::RGLI_STATUS, 2);
-        iap2::putTlv(g0, iap2::RGLI_ANGLES, ab0, 2);
+        uint8_t choices[] = {0, 0, ab0[0], ab0[1], 0x03, 0xe8};
+        iap2::putTlv(g0, iap2::RGLI_ANGLES, choices, sizeof(choices));
         iap2::putTlv(g0, iap2::RGLI_HIGHLIGHT, ab0, 2);
         iap2::putTlv(lp, iap2::RGL_LANE_INFORMATIONS, &g0[0], g0.size());
     }
@@ -159,6 +160,8 @@ static int test_lanes_and_holding_bridge() {
     CHECK_EQ(m.lane_count, 2);
     CHECK_EQ(m.lane_kind[0], kombi::LANE_TAKE);
     CHECK_EQ(m.lane_arrow[0], kombi::DIR_LEFT);
+    CHECK_EQ(m.lane_extra[0], 1u << kombi::DIR_STRAIGHT);
+    CHECK_EQ(m.lane_extra[1], 0);
     CHECK_EQ(m.lane_kind[1], kombi::LANE_OTHER);
     CHECK_EQ(m.lane_arrow[1], kombi::DIR_STRAIGHT);
 
@@ -170,7 +173,34 @@ static int test_lanes_and_holding_bridge() {
     return 0;
 }
 
+static void test_recorder() {
+    static char buf[CP_TRACE_CAP+1];
+    const uint8_t data[] = {0,5,0,1,1};
+    cp_trace_drain(0,0);
+    cp_bridge_on_message(0x5201,data,sizeof(data));
+    CHECK_EQ(cp_trace_drain(1,buf),0u);
+    cp_bridge_on_message(0x1234,data,sizeof(data));
+    cp_bridge_on_message(0x5201,data,sizeof(data));
+    cp_maneuver_t m = {};
+    cp_trace_output(&m,&m);
+    cp_trace_output(&m,&m);
+    buf[cp_trace_drain(1,buf)] = 0;
+    CHECK(std::string(buf) == "RG 5201 0005000101\nOUT idx=0 dir=0 m=-1 display= unit=0 lanes=0->0\n");
+    for (int i=0;i<3000;++i) cp_bridge_on_message(0x5201,data,sizeof(data));
+    size_t n = cp_trace_drain(1,buf);
+    CHECK(n <= CP_TRACE_CAP);
+    CHECK(std::string(buf,n).find("DROP ") != std::string::npos);
+    cp_trace_drain(0,0);
+    cp_bridge_reset();
+}
+
 int main() {
+    CHECK(!cp_rg_fresh(1,0,1));
+    CHECK(cp_rg_fresh(310,100,1)); // 42 s stationary interval
+    CHECK(cp_rg_fresh(400,100,1));
+    CHECK(!cp_rg_fresh(401,100,1));
+    CHECK(!cp_rg_fresh(251,100,0));
+    test_recorder();
     test_apple_maps_drive();
     test_old_waze_nothing();
     test_non_rg_ignored();

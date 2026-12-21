@@ -20,7 +20,7 @@ func TestWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer u("DestroyWindow", win.h)
-	if text(win.host) != "169.254.199.119" || text(win.port) != "22" || len(win.controls) != 11 {
+	if text(win.host) != "169.254.199.119" || text(win.port) != "22" || len(win.controls) != 4+len(buttons) {
 		t.Fatal("missing controls")
 	}
 	if u("GetWindowLongW", win.pass, 0xfffffff0)&0x20 == 0 {
@@ -42,7 +42,19 @@ func TestWindow(t *testing.T) {
 			t.Errorf("expected visible native push button %q, style %#x", caption, style)
 		}
 	}
-	checkWindowRendering(t)
+	checkWindowRendering(t, win.h, 672, 578)
+	if u("IsWindowVisible", win.diag) != 0 {
+		t.Fatal("diagnostics visible on startup")
+	}
+	win.click(23)
+	if u("IsWindowVisible", win.diag) == 0 || u("IsWindowEnabled", win.h) != 0 {
+		t.Fatal("diagnostics did not open")
+	}
+	checkWindowRendering(t, win.diag, 648, 246)
+	u("SendMessageW", win.diag, 0x10, 0, 0)
+	if u("IsWindowVisible", win.diag) != 0 || u("IsWindowEnabled", win.h) == 0 {
+		t.Fatal("diagnostics did not close")
+	}
 	// Run on the window's owning OS thread, not a subtest goroutine.
 	testMissedWakeups(t)
 	testWindowRAM(t)
@@ -174,12 +186,12 @@ func testWindowRAM(t *testing.T) {
 	}
 }
 
-func checkWindowRendering(t *testing.T) {
-	dc := u("GetDC", win.h)
-	defer u("ReleaseDC", win.h, dc)
+func checkWindowRendering(t *testing.T, parent uintptr, w, hgt int) {
+	dc := u("GetDC", parent)
+	defer u("ReleaseDC", parent, dc)
 	mem := g("CreateCompatibleDC", dc)
 	defer g("DeleteDC", mem)
-	width, height := int(px(672)), int(px(578))
+	width, height := int(px(w)), int(px(hgt))
 	header := [11]int32{40, int32(width), -int32(height), 1 | 32<<16}
 	var bits unsafe.Pointer
 	bmp := g("CreateDIBSection", dc, ptr(&header), 0, ptr(&bits), 0, 0)
@@ -189,11 +201,18 @@ func checkWindowRendering(t *testing.T) {
 	defer g("DeleteObject", bmp)
 	old := g("SelectObject", mem, bmp)
 	defer g("SelectObject", mem, old)
-	win.draw(mem)
+	if parent == win.diag {
+		drawDiagnostics(mem)
+	} else {
+		win.draw(mem)
+	}
 	for _, h := range win.controls {
+		if u("GetParent", h) != parent {
+			continue
+		}
 		var r rect
 		u("GetWindowRect", h, ptr(&r))
-		u("MapWindowPoints", 0, win.h, ptr(&r), 2)
+		u("MapWindowPoints", 0, parent, ptr(&r), 2)
 		g("SaveDC", mem)
 		g("SetViewportOrgEx", mem, uintptr(r.left), uintptr(r.top), 0)
 		// WM_PRINT asks Windows to paint the actual control, including its caption.
@@ -207,9 +226,12 @@ func checkWindowRendering(t *testing.T) {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = b[i+2], b[i+1], b[i], 255
 	}
 	for id, caption := range buttons {
+		if u("GetParent", win.controls[id]) != parent {
+			continue
+		}
 		var r rect
 		u("GetWindowRect", win.controls[id], ptr(&r))
-		u("MapWindowPoints", 0, win.h, ptr(&r), 2)
+		u("MapWindowPoints", 0, parent, ptr(&r), 2)
 		// A blank rectangle with a contrasting frame must fail this check.
 		pad := px(5)
 		lo, hi := 255, 0
@@ -229,6 +251,9 @@ func checkWindowRendering(t *testing.T) {
 		}
 	}
 	if path := os.Getenv("HUD_TEST_PREVIEW"); path != "" {
+		if parent == win.diag {
+			path = path + ".diagnostics.png"
+		}
 		f, err := os.Create(path)
 		if err != nil {
 			t.Fatal(err)

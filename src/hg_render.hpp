@@ -38,11 +38,43 @@ struct RenderParams {
     bool  has_exit_angle;
     int   exit_angle;      // signed degrees (-180..+180)
     bool  arrival;
-    float bar_ratio;       // 0.0f (0 m) .. 1.0f (>= threshold_m)
+    kombi::Lanes lanes;     // custom row, empty when KOMBI owns lane guidance
+    float bar_ratio;       // remaining distance: full at the threshold, empty at the turn
 
     RenderParams()
         : direction(kombi::DIR_STRAIGHT), roundabout_exit(0),
-          has_exit_angle(false), exit_angle(0), arrival(false), bar_ratio(1.0f) {}
+          has_exit_angle(false), exit_angle(0), arrival(false), bar_ratio(0.0f) {}
+};
+
+inline float turnBarFill(long distance_m, long threshold_m) {
+    if (threshold_m <= 0 || distance_m <= 0) return 0.0f;
+    if (distance_m >= threshold_m) return 1.0f;
+    return (float)distance_m / (float)threshold_m;
+}
+
+// Interpolate only between observed distances. Never extrapolate past the last
+// reading while stopped or waiting for the next Waze frame.
+class TurnBar {
+    float from_, target_;
+    int64_t start_;
+    float value(int64_t now) const {
+        if (now < start_ || now - start_ >= 300) return target_;
+        return from_ + (target_ - from_) * ((now - start_) / 300.0f);
+    }
+public:
+    TurnBar() : from_(0), target_(0), start_(0) {}
+    float update(float target, int64_t now, bool continuing) {
+        if (!continuing || target > target_ || target == 0.0f) {
+            from_ = target_ = target;
+            start_ = now;
+        } else if (target < target_) {
+            from_ = value(now);
+            target_ = target;
+            start_ = now;
+        }
+        return value(now);
+    }
+    bool moving(int64_t now) const { return value(now) != target_; }
 };
 
 // Encodes the car-verified 84-byte G30 first-row BGRA metadata header (advancing 16-bit picture counter
@@ -496,6 +528,14 @@ inline void drawRoundabout(Canvas& c, const RenderParams& p) {
                ring, 115, 195, 240, 0.34f, false);
 
     bool cw = (p.direction == kombi::DIR_ROUNDABOUT_CW);
+    // A generic ring without a known exit must not look like a straight instruction.
+    if ((cw || p.direction == kombi::DIR_ROUNDABOUT_CCW) && p.roundabout_exit <= 0 &&
+        (!p.has_exit_angle || p.exit_angle < -360 || p.exit_angle > 360)) {
+        SegSdf entry = { cx, cy + R, cx, c.Y(149.0f), hw, true };
+        c.paintSdf(70, 40, 152, 125, ring, 255, 255, 255, 1.0f, true);
+        c.paintSdf(100, 105, 122, 155, entry, 255, 255, 255, 1.0f, true);
+        return;
+    }
     float exit_deg = roundaboutExitAngleDeg(p, cw);
     while (exit_deg > 180.0f)  exit_deg -= 360.0f;
     while (exit_deg < -180.0f) exit_deg += 360.0f;
@@ -608,7 +648,7 @@ inline void drawManeuver(Canvas& c, const RenderParams& p) {
 
         // Dim straight-ahead continuation above the split point
         SegSdf dim = { c.X(xMain), c.Y(96.0f), c.X(xMain), c.Y(24.0f), hw * 0.80f, true };
-        c.paintSdf(70, 18, 152, 102, dim, 115, 195, 240, 0.36f, false);
+        c.paintSdf(70, 18, 152, 102, dim, 118, 151, 168, 0.24f, false);
 
         // Bright entry stem + 45-deg exit ramp arrow
         float ax = c.X(xMain), ay = c.Y(94.0f);
@@ -641,7 +681,7 @@ inline void drawManeuver(Canvas& c, const RenderParams& p) {
         SegSdf dim1 = { c.X(111.0f), c.Y(148.0f), c.X(111.0f - sgn * 4.0f), c.Y(94.0f), hw * 0.82f, true };
         SegSdf dim2 = { c.X(111.0f - sgn * 4.0f), c.Y(94.0f), c.X(111.0f - sgn * 30.0f), c.Y(32.0f), hw * 0.82f, true };
         Union2Sdf dimU = { dim1, dim2 };
-        c.paintSdf(55, 24, 167, 154, dimU, 115, 195, 240, 0.34f, false);
+        c.paintSdf(55, 24, 167, 154, dimU, 118, 151, 168, 0.24f, false);
 
         // Active highlighted fork branch
         float ax = c.X(111.0f + sgn * 3.0f), ay = c.Y(94.0f);
@@ -819,10 +859,47 @@ inline void drawManeuver(Canvas& c, const RenderParams& p) {
     }
 }
 
-// Layer 3: BMW Junction-View vertical countdown progress bar on the right side (x=230..247, y=14..146).
+// The native lane model has one highlight per lane. In GS3 compose the
+// permitted branches first, then place the recommendation above them.
+inline void drawLaneBranch(Canvas& c, float x, int dir, bool take) {
+    const bool straight = dir == kombi::DIR_STRAIGHT;
+    const bool slight = dir == kombi::DIR_HALF_LEFT || dir == kombi::DIR_HALF_RIGHT;
+    const float side = dir == kombi::DIR_LEFT || dir == kombi::DIR_HALF_LEFT ? -1.0f : 1.0f;
+    const float dx = straight ? 0 : side * (slight ? 0.707107f : 1);
+    const float dy = straight ? -1 : (slight ? -0.707107f : 0);
+    const float y = straight ? 121 : (slight ? 136 : 133);
+    const float length = straight ? 0 : (slight ? 8 : 6);
+    const float hw = c.S(take ? 1.85f : 1.45f);
+    BentArrowSdf a;
+    a.has_stem = true;
+    a.stem.ax = a.stem.bx = c.X(x);
+    a.stem.ay = c.Y(150); a.stem.by = c.Y(y);
+    a.stem.hw = hw; a.stem.round_cap = true;
+    a.has_arm = !straight;
+    a.arm.ax = c.X(x); a.arm.ay = c.Y(y);
+    a.arm.bx = c.X(x + dx*length); a.arm.by = c.Y(y + dy*length);
+    a.arm.hw = hw; a.arm.round_cap = true;
+    a.has_head = true;
+    a.head = makeArrowHead(a.arm.bx, a.arm.by, dx, dy, c.S(straight ? 6 : 4.5f), c.S(5));
+    const uint8_t light = take ? 255 : 88;
+    c.paintSdf(x-11, 114, x+11, 153, a, light, light, light, 1, false);
+}
+
+inline void drawLaneRow(Canvas& c, const kombi::Lanes& lanes) {
+    if (lanes.empty() || lanes.size() > kombi::LANE_MAX) return;
+    const float pitch = minf(34, 192.0f / lanes.size());
+    for (size_t i=0; i<lanes.size(); ++i) {
+        const float x = 103 + (i - (lanes.size()-1)*0.5f) * pitch;
+        for (int d=1; d<=7; ++d)
+            if (lanes[i].extra & (1u << d)) drawLaneBranch(c, x, d, false);
+        drawLaneBranch(c, x, lanes[i].arrow, lanes[i].kind == kombi::LANE_TAKE);
+    }
+}
+
+// Layer 3: BMW Junction-View vertical countdown progress bar on the right side (x=231..246, y=26..98).
 inline void drawCountdownBar(Canvas& c, float bar_ratio) {
     float ratio = clampf(bar_ratio, 0.0f, 1.0f);
-    const float gx = 231.0f, gy = 14.0f, gw = 17.0f, gh = 132.0f;
+    const float gx = 231.0f, gy = 26.0f, gw = 15.0f, gh = 72.0f;
     const float cx = c.X(gx + gw * 0.5f), cy = c.Y(gy + gh * 0.5f);
     const float hx = c.S(gw * 0.5f), hy = c.S(gh * 0.5f);
     const float rad = c.S(3.8f);
@@ -859,22 +936,23 @@ inline void drawCountdownBar(Canvas& c, float bar_ratio) {
                    tk, 255, 179, 102, 0.45f, false);
     }
 
-    if (ratio <= 0.005f) return;
+    if (ratio <= 0.0f) return;
 
-    // Inner fill: bottom-anchored inside [gy+3 .. gy+gh-3]
+    // Keep the top fixed while the lower edge rises towards the turn.
     const float pad = c.S(2.6f);
     const float inner_top = (cy - hy) + pad;
     const float inner_bot = (cy + hy) - pad;
     const float max_fill_h = maxf(2.0f, inner_bot - inner_top);
-    const float fill_h = maxf(c.S(2.2f), max_fill_h * ratio);
-    const float fill_top = inner_bot - fill_h;
-    const float fcy = 0.5f * (fill_top + inner_bot);
+    // Keep a visible amber segment even for the last positive reading.
+    const float fill_h = minf(max_fill_h, maxf(c.S(7.0f), max_fill_h * ratio));
+    const float fill_bot = inner_top + fill_h;
+    const float fcy = 0.5f * (inner_top + fill_bot);
     const float fhx = maxf(1.5f, hx - pad);
     const float fhy = 0.5f * fill_h;
     const float frad = minf(c.S(2.2f), minf(fhx, fhy));
 
-    int fy0 = maxf(0.0f, floorf(fill_top - 2.0f));
-    int fy1 = minf((float)(c.h - 1), ceilf(inner_bot + 2.0f));
+    int fy0 = maxf(0.0f, floorf(inner_top - 2.0f));
+    int fy1 = minf((float)(c.h - 1), ceilf(fill_bot + 2.0f));
     for (int py = fy0; py <= fy1; ++py) {
         uint8_t* row = c.buf + py * c.stride;
         float fy = (float)py + 0.5f;
@@ -883,7 +961,7 @@ inline void drawCountdownBar(Canvas& c, float bar_ratio) {
         uint8_t gr = 255;
         uint8_t gg = (uint8_t)(104.0f + 80.0f * vt + 0.5f);
         uint8_t gb = (uint8_t)(24.0f + 53.0f * vt + 0.5f);
-        bool near_cap = fabsf(fy - fill_top) <= c.S(1.3f);
+        bool near_cap = fabsf(fy - fill_bot) <= c.S(1.3f);
 
         for (int px = ix0; px <= ix1; ++px) {
             float fx = (float)px + 0.5f;
@@ -903,13 +981,38 @@ inline void drawCountdownBar(Canvas& c, float bar_ratio) {
 } // namespace detail
 
 // Renders the High-Guidance card into an inset buffer of size inset_w x inset_h (BGRA8888, row_stride >= inset_w*4).
+// Retain the entire native row for shapes that would be ambiguous in
+// a compact PiP cell. Never omit one lane or change its relative position.
+inline bool canDrawLanes(const kombi::Lanes& lanes) {
+    if (lanes.empty() || lanes.size() > kombi::LANE_MAX) return false;
+    const unsigned allowed = (1u << kombi::DIR_STRAIGHT) | (1u << kombi::DIR_LEFT) |
+        (1u << kombi::DIR_RIGHT) | (1u << kombi::DIR_HALF_LEFT) | (1u << kombi::DIR_HALF_RIGHT);
+    bool take = false;
+    for (size_t i=0; i<lanes.size(); ++i) {
+        const kombi::Lane& l = lanes[i];
+        if (l.arrow > 7 || !(allowed & (1u << l.arrow)) || (l.extra & ~allowed)) return false;
+        if (l.kind != kombi::LANE_TAKE && l.kind != kombi::LANE_OTHER) return false;
+        unsigned mask = l.extra | (1u << l.arrow);
+        if (((mask & (1u << kombi::DIR_LEFT)) && (mask & (1u << kombi::DIR_HALF_LEFT))) ||
+            ((mask & (1u << kombi::DIR_RIGHT)) && (mask & (1u << kombi::DIR_HALF_RIGHT)))) return false;
+        if (l.kind == kombi::LANE_TAKE) take = true;
+    }
+    return take;
+}
+
 inline void renderInsetBgra(uint8_t* dst, int inset_w, int inset_h, int row_stride,
                             const RenderParams& params) {
     if (!dst || inset_w <= 0 || inset_h <= 0 || row_stride < inset_w * 4) return;
     detail::Canvas c(dst, inset_w, inset_h, row_stride);
     c.clearOpaqueBlack();
-    detail::drawPerspectiveLane(c);
-    detail::drawManeuver(c, params);
+    const bool row = !params.arrival && canDrawLanes(params.lanes);
+    detail::Canvas arrow = c;
+    arrow.sc *= row ? 0.68f : 0.80f;
+    arrow.ox = c.X(111) - arrow.S(111);
+    arrow.oy = c.Y(row ? 55 : 80) - arrow.S(80);
+    detail::drawPerspectiveLane(arrow);
+    detail::drawManeuver(arrow, params);
+    if (row) detail::drawLaneRow(c, params.lanes);
     detail::drawCountdownBar(c, params.bar_ratio);
 }
 

@@ -173,7 +173,9 @@ public:
             out.road = destination_;
             out.road_is_fallback = false;
         } else if (!man->after_road.empty()) {
-            out.road = man->after_road;
+            out.road = (diag_.source_name == "Apple Maps" && !out.arrival &&
+                        diag_.route_state != iap2::RS_ARRIVED && usefulInstruction(*man))
+                       ? man->description : man->after_road;
             out.road_is_fallback = false;
         } else {
             out.road = current_road_;
@@ -374,13 +376,37 @@ private:
             }
             uint8_t kind  = (L.status != 0) ? kombi::LANE_TAKE : kombi::LANE_OTHER;
             uint8_t arrow = (uint8_t)cpLaneArrowFromAngle(angle);
-            out.push_back(kombi::Lane(kind, arrow));
+            // Highlight may be absent from the list of additional legal directions.
+            uint16_t extra = 0;
+            for (size_t j = 0; j < L.angles.size(); ++j) {
+                int a = L.angles[j];
+                if (a < -360 || a > 360) continue;
+                int alt = cpLaneArrowFromAngle(a);
+                if (alt != arrow) extra |= (uint16_t)(1u << alt);
+            }
+            out.push_back(kombi::Lane(kind, arrow, extra));
         }
     }
 
     static bool isRoundaboutType(int t) {
         return t == IM_ENTER_ROUNDABOUT || t == IM_EXIT_ROUNDABOUT ||
                (t >= IM_ROUNDABOUT_EXIT_1 && t <= IM_ROUNDABOUT_EXIT_19);
+    }
+
+    // Prefer a short instruction only if it keeps the complete street or
+    // route label. "Turn right" alone would throw away the useful road name.
+    static bool usefulInstruction(const CachedManeuver& m) {
+        const std::string& text = m.description;
+        const std::string& road = m.after_road;
+        if (road.empty() || text.size() <= road.size() || text.size() > 40 ||
+            isRoundaboutType(m.type) || m.junction_type == 1 ||
+            m.type == IM_START_ROUTE || m.type == IM_START_ROUTE_U_TURN) return false;
+        for (size_t i=0; i<text.size(); ++i)
+            if ((unsigned char)text[i] < 32) return false;
+        size_t at = text.find(road);
+        if (at == std::string::npos) return false;
+        size_t end = at + road.size();
+        return (at == 0 || text[at-1] == ' ') && (end == text.size() || text[end] == ' ');
     }
 
     // Parses 1..12 immediately preceding pos `e` (optional single space allowed).
@@ -574,7 +600,8 @@ private:
             }
         }
         std::string desc = iap2::tlvStr(p, n, iap2::RGM_DESCRIPTION);
-        if (!desc.empty()) m.description = desc;
+        iap2::Tlv desc_field;
+        if (iap2::tlvFind(p, n, iap2::RGM_DESCRIPTION, desc_field)) m.description = desc;
         std::string ar = iap2::tlvStr(p, n, iap2::RGM_AFTER_ROAD);
         if (!ar.empty()) m.after_road = ar;
 

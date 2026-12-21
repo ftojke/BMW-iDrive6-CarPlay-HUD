@@ -3,7 +3,10 @@
 """
 rgi_decode.py - CarPlay -> BMW HUD/KOMBI project helper.
 
-Two jobs, both read-only:
+Read-only diagnostics. For an RC2 capture (output can expose locations), use
+
+        python tools/rgi_decode.py --route Navigation-Debug-example.zip
+
 
   1. Baseline scan of an mm-ipod slog capture (phase P0): summarise which iAP2 control-session
      messages the car's stock CarPlay stack exchanged, and flag whether any Route Guidance
@@ -22,6 +25,7 @@ The TLV field names mirror src/iap2_rgi.hpp so the Python reference and the C++ 
 """
 import re
 import sys
+import zipfile
 
 MSG_NAMES = {
     0x5200: "StartRouteGuidanceUpdates",
@@ -107,7 +111,18 @@ def describe_message(msgid, tlvs):
     for fid, val in tlvs:
         fname = fields.get(fid, "0x%04X" % fid)
         shown = ""
-        if msgid == 0x5201 and fid == 0x0001 and len(val) == 1:
+        if msgid == 0x5201 and fid == 0x000D and len(val) % 2 == 0:
+            shown = str([_u(val[j:j+2]) for j in range(0, len(val), 2)])
+        elif msgid == 0x5204 and fid == 2:
+            parts = []
+            for key, value in parse_tlvs(val):
+                if key in (0, 1):
+                    parts.append(("pos" if key == 0 else "status") + "=" + str(_u(value)))
+                elif key in (2, 3) and len(value) % 2 == 0:
+                    angles = [_i16(value[j:j+2]) for j in range(0, len(value), 2)]
+                    parts.append(("angles" if key == 2 else "highlight") + "=" + str(angles))
+            shown = " ".join(parts) or val.hex()
+        elif msgid == 0x5201 and fid == 0x0001 and len(val) == 1:
             shown = ROUTE_STATE.get(val[0], str(val[0]))
         elif msgid == 0x5201 and fid == 0x0014 and len(val) == 1:
             shown = "YES" if val[0] else "NO"
@@ -157,7 +172,29 @@ def scan_slog(path):
     return 0
 
 
+def decode_route(path):
+    with zipfile.ZipFile(path) as z, z.open("route.log") as stream:
+        data = stream.read(1048577)
+    if len(data) > 1048576:
+        raise ValueError("capture exceeds recorder limit")
+    for i, line in enumerate(data.decode("ascii").splitlines(), 1):
+        if line.startswith(("T ", "DROP ", "OUT ")):
+            print(ascii(line)[1:-1])
+            continue
+        match = re.fullmatch(r"RG (520[1-4]) ([0-9a-f]*)", line)
+        if not match:
+            raise ValueError("unexpected capture line %d" % i)
+        body = bytes.fromhex(match[2])
+        fields = list(parse_tlvs(body))
+        if sum(4 + len(v) for _, v in fields) != len(body):
+            print("Malformed TLV at line %d" % i)
+        print(describe_message(int(match[1], 16), fields))
+    return 0
+
+
 def main(argv):
+    if len(argv) == 3 and argv[1] == "--route":
+        return decode_route(argv[2])
     if len(argv) >= 3 and argv[1] == "--hex":
         data = bytes(int(x, 16) for x in re.findall(r"[0-9A-Fa-f]{2}", argv[2]))
         res = decode_control_message(data)

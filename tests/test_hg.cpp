@@ -16,6 +16,16 @@
 #include <unistd.h>
 #endif
 
+static void test_native_maneuver_glyph() {
+    using namespace cp::kombi;
+    for (int d = 1; d <= DIR_FORK_RIGHT; ++d) {
+        int expected = d;
+        if (d == DIR_HIGHWAY_OUT_L || d == DIR_FORK_LEFT) expected = DIR_HALF_LEFT;
+        if (d == DIR_HIGHWAY_OUT_R || d == DIR_FORK_RIGHT) expected = DIR_HALF_RIGHT;
+        CHECK_EQ(nativeManeuverGlyph(d), expected);
+    }
+}
+
 static void test_metadata_encoding() {
     uint8_t row[128];
     memset(row, 0xCC, sizeof(row));
@@ -186,6 +196,50 @@ static void test_pip_setup_and_graph_patching() {
     CHECK_EQ(seen_1b, 2);
 }
 
+static void test_pip_lanes() {
+    using namespace cp::kombi;
+    cp::hg::RenderParams p;
+    p.direction = DIR_RIGHT;
+    p.lanes.push_back(Lane(LANE_OTHER, DIR_STRAIGHT));
+    CHECK(!cp::hg::canDrawLanes(p.lanes));
+    p.lanes.push_back(Lane(LANE_TAKE, DIR_RIGHT, 1u << DIR_STRAIGHT));
+    CHECK(cp::hg::canDrawLanes(p.lanes));
+    std::vector<uint8_t> buf(277*160*4);
+    cp::hg::renderInsetBgra(&buf[0],277,160,277*4,p);
+    // Second cell centered at x=120. Grey straight, white right and stem.
+    CHECK_EQ(buf[(124*277+120)*4],88);
+    CHECK_EQ(buf[(133*277+126)*4],255);
+    CHECK_EQ(buf[(146*277+120)*4],255);
+    CHECK_EQ(buf[(146*277+86)*4],88);
+    p.lanes[1] = Lane(LANE_TAKE,DIR_STRAIGHT,1u << DIR_HALF_LEFT);
+    cp::hg::renderInsetBgra(&buf[0],277,160,277*4,p);
+    CHECK_EQ(buf[(124*277+120)*4],255);
+    CHECK_EQ(buf[(130*277+114)*4],88);
+    p.lanes.push_back(Lane(LANE_OTHER,DIR_UTURN_LEFT));
+    CHECK(!cp::hg::canDrawLanes(p.lanes));
+    p.lanes.assign(8,Lane(LANE_TAKE,DIR_STRAIGHT));
+    CHECK(cp::hg::canDrawLanes(p.lanes));
+    p.lanes.push_back(Lane(LANE_OTHER,DIR_STRAIGHT));
+    CHECK(!cp::hg::canDrawLanes(p.lanes));
+}
+
+static void test_lane_refresh() {
+    cp::hg::LaneRefresh refresh;
+    CHECK(!refresh.due(false, 2000));
+    refresh.graphSent(true);
+    CHECK(refresh.due(true, 120));   // first tick with unchanged distance
+    CHECK(refresh.due(true, 240));   // retry if the previous send failed
+    refresh.positionSent();
+    CHECK(!refresh.due(true, 120));
+    CHECK(!refresh.due(true, 249));
+    CHECK(refresh.due(true, 250));
+    refresh.graphSent(true);         // GS 2 -> GS 3 with lanes still visible
+    CHECK(refresh.due(true, 120));
+    refresh.graphSent(false);
+    CHECK(!refresh.due(false, 120));
+    CHECK(!refresh.due(false, 1200));
+}
+
 static void test_bmw_route_watch() {
     cp::BmwRouteWatch w;
     w.reset(1000, 2000); // stream opened at t=1000 ms, settle window 2000 ms
@@ -354,27 +408,64 @@ static void test_renderer_backing_and_bar_monotonicity() {
     CHECK_EQ(row1[277 * 4 + 3], 0);
     CHECK_EQ(backing[(size_t)161 * stride + 3], 0);
 
-    // Countdown bar must strictly drain from 100% -> 60% -> 20% -> 0%
+    // The amber segment stays at the top and drains upwards as the distance falls.
     std::vector<uint8_t> inset((size_t)277 * 160 * 4, 0);
-    rp.bar_ratio = 1.0f;
+    CHECK(cp::hg::turnBarFill(260, 220) == 1.0f);
+    CHECK(cp::hg::turnBarFill(150, 300) == 0.5f);
+    CHECK(cp::hg::turnBarFill(-1, 220) == 0.0f);
+    CHECK(cp::hg::turnBarFill(0, 0) == 0.0f);
+    cp::hg::TurnBar bar;
+    CHECK(bar.update(1.0f, 0, false) == 1.0f);
+    CHECK(bar.update(0.5f, 100, true) == 1.0f);
+    CHECK(bar.moving(160));
+    CHECK(bar.update(0.5f, 250, true) == 0.75f);
+    CHECK(bar.update(0.5f, 400, true) == 0.5f);
+    CHECK(!bar.moving(400));
+    CHECK(bar.update(0.5f, 5000, true) == 0.5f);
+    CHECK(bar.update(0.8f, 5100, true) == 0.8f);
+    CHECK(bar.update(0.2f, 5200, false) == 0.2f);
+    rp.bar_ratio = cp::hg::turnBarFill(220, 220);
+    CHECK(rp.bar_ratio == 1.0f);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
     int n100 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(133 * 277 + 239) * 4 + 2] < 100);
+    CHECK(inset[(90 * 277 + 239) * 4 + 2] > 200);
 
-    rp.bar_ratio = 0.60f;
+    rp.bar_ratio = cp::hg::turnBarFill(176, 220);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
-    int n60 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    int n80 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(90 * 277 + 239) * 4 + 2] < 100);
+    CHECK(inset[(73 * 277 + 239) * 4 + 2] > 200);
 
-    rp.bar_ratio = 0.20f;
+    rp.bar_ratio = cp::hg::turnBarFill(88, 220);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
-    int n20 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    int n40 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(73 * 277 + 239) * 4 + 2] < 100);
+    CHECK(inset[(33 * 277 + 239) * 4 + 2] > 200);
 
-    rp.bar_ratio = 0.0f;
+    rp.bar_ratio = bar.update(cp::hg::turnBarFill(0, 220), 5300, true);
+    CHECK(rp.bar_ratio == 0.0f);
     cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
     int n0 = count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4);
+    CHECK(inset[(33 * 277 + 239) * 4 + 2] < 100);
 
-    CHECK(n100 > n60);
-    CHECK(n60 > n20);
-    CHECK(n20 > n0);
+    CHECK(n100 > n80);
+    CHECK(n80 > n40);
+    CHECK(n40 > n0);
+    for (int d = 30; d >= 1; --d) {
+        rp.bar_ratio = cp::hg::turnBarFill(d, 220);
+        cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+        CHECK(count_amber_bar_pixels(&inset[0], 277, 160, 277 * 4) > n0);
+    }
+    rp.direction = cp::kombi::DIR_ROUNDABOUT_CCW;
+    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+    CHECK(inset[(40 * 277 + 111) * 4 + 2] < 100);
+    CHECK(inset[(82 * 277 + 137) * 4 + 2] > 200);
+    rp.has_exit_angle = true;
+    rp.exit_angle = 0;
+    cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, rp);
+    CHECK(inset[(40 * 277 + 111) * 4 + 2] > 200);
+    rp.has_exit_angle = false;
 
     // All maneuver families draw crisp non-empty shapes
     const int dirs[] = {
@@ -408,8 +499,11 @@ static void test_renderer_backing_and_bar_monotonicity() {
 }
 
 int main() {
+    test_native_maneuver_glyph();
     test_metadata_encoding();
     test_pip_setup_and_graph_patching();
+    test_pip_lanes();
+    test_lane_refresh();
     test_bmw_route_watch();
     test_displaysink_codec();
     test_renderer_backing_and_bar_monotonicity();

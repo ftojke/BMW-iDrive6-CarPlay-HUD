@@ -16,7 +16,7 @@ The Windows installer writes a local Activity-*.log in the installer folder for 
 
 ## Waze recorder
 
-Only one recorder can be enabled at a time. Stop and download the current session before switching. Closing the diagnostics window leaves recording enabled.
+Only one recorder can be enabled at a time. Stop and download the current session before switching. On macOS, **Additional diagnostics** expands both recorder rows in the main window. Closing the diagnostics controls leaves recording enabled.
 
 1. With Waze HUD support already installed, park near the route you want to test. Connect ENET, enter your SSH password, open **Additional diagnostics** and select **Start recording** in the Waze row. You can disconnect ENET after confirmation.
 2. Use Waze full screen in CarPlay. The recorder saves up to 60 banner images in `/var/opt/aa-cp/waze_rec`. It stays enabled across restarts. Starting again keeps previous images and does not reset the limit.

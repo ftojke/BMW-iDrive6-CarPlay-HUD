@@ -7,16 +7,32 @@ import "strings"
 // buttons lock while an action runs, when the password clears, and how worker
 // events become status text. The native shell only draws what this decides.
 
-var uiActions = map[int]string{11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram"}
-var uiButtons = map[int]string{11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall", 15: "Open folder", 16: "Licenses", 17: "Test in RAM"}
-
-// Open folder and Licenses stay usable while an action runs.
-func buttonEnabled(id int, busy bool) bool {
-	if !busy {
-		return true
-	}
-	return id == 15 || id == 16
+var uiActions = map[int]string{
+	11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram",
+	18: "waze-start", 19: "waze-stop", 21: "rg-start", 22: "rg-stop",
 }
+var uiButtons = map[int]string{
+	11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall",
+	15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording",
+	19: "Stop && download ZIP", 21: "Start recording", 22: "Stop && download ZIP",
+	23: "Additional diagnostics",
+}
+
+// Lock the endpoint fields, worker actions and diagnostics toggle during a run.
+func controlEnabled(id int, busy bool) bool {
+	return !busy || !(id >= 1 && id <= 3 || id == 23 || uiActions[id] != "")
+}
+
+func diagnosticButton(id int) bool { return id == 18 || id == 19 || id == 21 || id == 22 }
+
+func diagnosticsVisible(visible bool, id int) bool {
+	if id == 23 {
+		return !visible
+	}
+	return visible && !diagnosticButton(id)
+}
+
+func displayCaption(caption string) string { return strings.ReplaceAll(caption, "&&", "&") }
 
 // A retained password must never follow the user to another endpoint.
 func passwordShouldClear(oldHost, oldPort, newHost, newPort string) bool {

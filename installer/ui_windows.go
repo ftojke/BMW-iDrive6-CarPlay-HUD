@@ -126,9 +126,6 @@ func post(e uiEvent)         { events <- e; u("PostMessageW", win.h, uiMessage, 
 func report(n int, s string) { post(uiEvent{n, s, nil}) }
 func ask(s string) bool      { c := make(chan bool, 1); post(uiEvent{-2, s, c}); return <-c }
 
-var actions = map[int]string{11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram", 18: "waze-start", 19: "waze-stop", 21: "rg-start", 22: "rg-stop"}
-var buttons = map[int]string{11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall", 15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording", 19: "Stop && download ZIP", 21: "Start recording", 22: "Stop && download ZIP", 23: "Additional diagnostics"}
-
 func (w *installerUI) busyState(b bool) {
 	w.busy = b
 	enabled := uintptr(1)
@@ -136,14 +133,14 @@ func (w *installerUI) busyState(b bool) {
 		enabled = 0
 	}
 	for id, h := range w.controls {
-		if id <= 3 || id == 23 || actions[id] != "" {
+		if !controlEnabled(id, true) {
 			u("EnableWindow", h, enabled)
 		}
 	}
 	u("InvalidateRect", w.h, 0, 0)
 }
-func (w *installerUI) click(id int) {
-	if id == 23 && !w.busy {
+func (w *installerUI) setDiagnosticsVisible(visible bool) {
+	if visible {
 		var r rect
 		u("GetWindowRect", w.h, ptr(&r))
 		var d rect
@@ -153,6 +150,21 @@ func (w *installerUI) click(id int) {
 		u("ShowWindow", w.diag, 5)
 		u("SetFocus", w.controls[18])
 		return
+	}
+	u("EnableWindow", w.h, 1)
+	u("ShowWindow", w.diag, 0)
+	u("SetActiveWindow", w.h)
+	u("SetFocus", w.controls[23])
+}
+func (w *installerUI) click(id int) {
+	if !controlEnabled(id, w.busy) {
+		return
+	}
+	if id == 23 || diagnosticButton(id) {
+		visible := u("IsWindowVisible", w.diag) != 0
+		if next := diagnosticsVisible(visible, id); next != visible {
+			w.setDiagnosticsVisible(next)
+		}
 	}
 	if id == 15 {
 		if w.folder == "" {
@@ -172,8 +184,8 @@ func (w *installerUI) click(id int) {
 		_ = openPath(w.h, name)
 		return
 	}
-	action := actions[id]
-	if action == "" || w.busy {
+	action := uiActions[id]
+	if action == "" {
 		return
 	}
 	pass := text(w.pass)
@@ -187,7 +199,7 @@ func (w *installerUI) click(id int) {
 	}
 	// The masked edit control retains the password for this endpoint until
 	// the user clears it, changes the endpoint, or closes the window.
-	w.status = buttons[id]
+	w.status = uiButtons[id]
 	w.color = blue
 	w.progress = 0
 	w.historyText = ""
@@ -272,16 +284,16 @@ func (w *installerUI) initControls() {
 		u("SendMessageW", h, 0xd3, 3, 0x50005)
 	}
 	for j, i := range []int{11, 12, 17, 13, 14} {
-		w.child(i, "BUTTON", buttons[i], 0, 0, 34+j*122, 226, 116, 34, w.small)
+		w.child(i, "BUTTON", uiButtons[i], 0, 0, 34+j*122, 226, 116, 34, w.small)
 	}
-	w.child(23, "BUTTON", buttons[23], 0, 0, 456, 268, 182, 34, w.small)
-	w.child(18, "BUTTON", buttons[18], 0, 0, 298, 88, 140, 34, w.small)
-	w.child(19, "BUTTON", buttons[19], 0, 0, 444, 88, 182, 34, w.small)
-	w.child(21, "BUTTON", buttons[21], 0, 0, 298, 153, 140, 34, w.small)
-	w.child(22, "BUTTON", buttons[22], 0, 0, 444, 153, 182, 34, w.small)
+	w.child(23, "BUTTON", uiButtons[23], 0, 0, 456, 268, 182, 34, w.small)
+	w.child(18, "BUTTON", uiButtons[18], 0, 0, 298, 88, 140, 34, w.small)
+	w.child(19, "BUTTON", uiButtons[19], 0, 0, 444, 88, 182, 34, w.small)
+	w.child(21, "BUTTON", uiButtons[21], 0, 0, 298, 153, 140, 34, w.small)
+	w.child(22, "BUTTON", uiButtons[22], 0, 0, 444, 153, 182, 34, w.small)
 	w.history = w.child(20, "EDIT", "", 0x200000|0x800|0x40|4, 0, 42, 380, 589, 133, w.mono)
-	w.child(15, "BUTTON", buttons[15], 0, 0, 522, 531, 116, 30, w.small)
-	w.child(16, "BUTTON", buttons[16], 0, 0, 32, 531, 75, 30, w.small)
+	w.child(15, "BUTTON", uiButtons[15], 0, 0, 522, 531, 116, 30, w.small)
+	w.child(16, "BUTTON", uiButtons[16], 0, 0, 32, 531, 75, 30, w.small)
 	w.historyText = "Connect the ENET cable and enter your SSH password.\r\nStart with Check version. Use Test in RAM before installing.\r\n"
 	setText(w.history, w.historyText)
 	u("SetFocus", w.pass)
@@ -317,12 +329,10 @@ func (w *installerUI) draw(dc uintptr) {
 	fill(dc, box(34, 369, 604, 152), paper)
 	label(dc, "Backups and logs stay on this computer.", box(120, 532, 394, 28), w.small, muted, 36)
 }
-func diagnosticButton(id int) bool { return id == 18 || id == 19 || id == 21 || id == 22 }
-
 func drawDiagnostics(dc uintptr) {
 	fill(dc, box(0, 0, 648, 246), sky)
 	fill(dc, box(0, 0, 648, 60), navy)
-	label(dc, "Additional diagnostics", box(22, 10, 604, 40), win.section, paper, 36)
+	label(dc, uiButtons[23], box(22, 10, 604, 40), win.section, paper, 36)
 	for i, name := range []string{"Waze", "Apple Maps / Google Maps"} {
 		y := 76 + 65*i
 		fill(dc, box(12, y, 624, 58), paper)
@@ -340,12 +350,10 @@ func wndproc(h uintptr, msg uint32, a, b uintptr) uintptr {
 			if msg == 0x111 && (a>>16 != 0 || (!diagnosticButton(id) && id != 2)) {
 				return 0
 			}
-			u("EnableWindow", win.h, 1)
-			u("ShowWindow", h, 0)
-			u("SetActiveWindow", win.h)
-			u("SetFocus", win.controls[23])
 			if msg == 0x111 && diagnosticButton(id) {
 				win.click(id)
+			} else {
+				win.setDiagnosticsVisible(false)
 			}
 			return 0
 		case 0xf:
@@ -433,7 +441,7 @@ func createWindow() error {
 	dr := box(0, 0, 648, 246)
 	const diagStyle = 0x02c80000
 	u("AdjustWindowRect", ptr(&dr), diagStyle, 0)
-	diagTitle := str("Additional diagnostics")
+	diagTitle := str(uiButtons[23])
 	win.diag = u("CreateWindowExW", 0, ptr(name), ptr(diagTitle), diagStyle, 0, 0, uintptr(dr.right-dr.left), uintptr(dr.bottom-dr.top), win.h, 0, win.instance, 0)
 	runtime.KeepAlive(name)
 	runtime.KeepAlive(diagTitle)

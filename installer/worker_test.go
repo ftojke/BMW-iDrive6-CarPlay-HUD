@@ -121,6 +121,31 @@ func TestWorkerLogUnavailable(t *testing.T) {
 	}
 }
 
+func TestActivityStage(t *testing.T) {
+	for _, tc := range []struct {
+		action        string
+		level         int
+		message, want string
+	}{
+		{"check", 4, "Connecting to endpoint", "Connecting"},
+		{"check", 26, "Installed: stock", "Installed state checked"},
+		{"install", 36, "Backup: backup.zip", "Backup saved"},
+		{"logs", 100, "Logs saved to logs.zip", "Logs saved"},
+		{"waze-stop", 100, "Recorder off. Images saved to Waze-Debug.zip", "Waze recorder stopped"},
+		{"rg-stop", 100, "Saved route data.\nNavigation-Debug.zip", "Route recorder stopped"},
+		{"rg-stop", 100, "Recorder off. No capture in RAM.", "Route recorder stopped"},
+		{"rg-stop", 75, "Verifying navigation ZIP.", "Verifying navigation ZIP."},
+		{"waze-start", 100, "Recorder enabled.", "Recorder enabled."},
+		{"rg-start", 100, "Recorder enabled.", "Recorder enabled."},
+		{"ram", 100, "RAM self-tests passed.", "RAM self-tests passed."},
+		{"uninstall", 100, "Already stock.", "Already stock."},
+	} {
+		if got := activityStage(tc.action, tc.level, tc.message); got != tc.want {
+			t.Errorf("%s level %d (%q) stage = %q, want %q", tc.action, tc.level, tc.message, got, tc.want)
+		}
+	}
+}
+
 func TestWorkerPerformError(t *testing.T) {
 	var levels []int
 	err := perform("logs", "invalid", "secret", t.TempDir(), func(n int, s string) { levels = append(levels, n) }, func(string) bool { t.Fatal("unexpected confirmation"); return false })

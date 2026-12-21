@@ -51,22 +51,7 @@ func runAction(action, addr, password, folder string, report func(int, string), 
 		if n >= 0 {
 			last = n
 		}
-		stage := s
-		switch n {
-		case 4:
-			stage = "Connecting"
-		case 26:
-			stage = "Installed state checked"
-		case 36:
-			stage = "Backup saved"
-		case 100:
-			if action == "logs" {
-				stage = "Logs saved"
-			} else if action == "waze-stop" {
-				stage = "Waze recorder stopped"
-			}
-		}
-		logStage(fmt.Sprintf("%d %s", n, stage))
+		logStage(fmt.Sprintf("%d %s", n, activityStage(action, n, s)))
 		report(n, s)
 	}
 	err := perform(action, addr, password, folder, progress, confirm)
@@ -81,6 +66,27 @@ func runAction(action, addr, password, folder string, report func(int, string), 
 		logStage("Complete")
 	}
 	report(-3, "")
+}
+
+func activityStage(action string, level int, message string) string {
+	switch level {
+	case 4:
+		return "Connecting"
+	case 26:
+		return "Installed state checked"
+	case 36:
+		return "Backup saved"
+	case 100:
+		switch action {
+		case "logs":
+			return "Logs saved"
+		case "waze-stop":
+			return "Waze recorder stopped"
+		case "rg-stop":
+			return "Route recorder stopped"
+		}
+	}
+	return message
 }
 
 func perform(action, addr, password, folder string, report func(int, string), ask func(string) bool) error {

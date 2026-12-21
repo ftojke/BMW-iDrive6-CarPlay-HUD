@@ -4,33 +4,77 @@ package main
 import "testing"
 
 func TestButtonCaptions(t *testing.T) {
-	want := map[int]string{11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall", 15: "Open folder", 16: "Licenses", 17: "Test in RAM"}
-	if len(uiButtons) != 7 {
-		t.Fatalf("%d buttons", len(uiButtons))
+	want := map[int]string{
+		11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall",
+		15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording",
+		19: "Stop && download ZIP", 21: "Start recording", 22: "Stop && download ZIP",
+		23: "Additional diagnostics",
+	}
+	if len(uiButtons) != len(want) {
+		t.Errorf("%d buttons, want %d", len(uiButtons), len(want))
 	}
 	for id, c := range want {
 		if uiButtons[id] != c {
 			t.Errorf("button %d = %q, want %q", id, uiButtons[id], c)
 		}
 	}
-	for id, a := range map[int]string{11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram"} {
+	actions := map[int]string{
+		11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram",
+		18: "waze-start", 19: "waze-stop", 21: "rg-start", 22: "rg-stop",
+	}
+	if len(uiActions) != len(actions) {
+		t.Errorf("%d actions, want %d", len(uiActions), len(actions))
+	}
+	for id, a := range actions {
 		if uiActions[id] != a {
 			t.Errorf("action %d = %q", id, uiActions[id])
 		}
 	}
-	if uiActions[15] != "" || uiActions[16] != "" {
-		t.Error("folder and license buttons are not actions")
+	for _, id := range []int{15, 16, 23} {
+		if uiActions[id] != "" {
+			t.Errorf("button %d has unexpected worker action %q", id, uiActions[id])
+		}
 	}
 }
 
-func TestButtonEnabledWhileBusy(t *testing.T) {
-	for id := range uiButtons {
-		if !buttonEnabled(id, false) {
-			t.Errorf("button %d disabled when idle", id)
+func TestControlEnabledWhileBusy(t *testing.T) {
+	for _, id := range []int{1, 2, 3, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23} {
+		if !controlEnabled(id, false) {
+			t.Errorf("control %d disabled when idle", id)
 		}
-		wantBusy := id == 15 || id == 16
-		if buttonEnabled(id, true) != wantBusy {
-			t.Errorf("button %d enabled while busy = %v, want %v", id, !wantBusy, wantBusy)
+		wantBusy := id == 15 || id == 16 || id == 20
+		if got := controlEnabled(id, true); got != wantBusy {
+			t.Errorf("control %d enabled while busy = %v, want %v", id, got, wantBusy)
+		}
+	}
+}
+
+func TestDiagnosticsVisibility(t *testing.T) {
+	if !diagnosticsVisible(false, 23) {
+		t.Error("diagnostics button did not reveal the rows")
+	}
+	if diagnosticsVisible(true, 23) {
+		t.Error("diagnostics button did not hide the rows")
+	}
+	for _, id := range []int{18, 19, 21, 22} {
+		if !diagnosticButton(id) || diagnosticsVisible(true, id) {
+			t.Errorf("recorder button %d did not close diagnostics", id)
+		}
+	}
+	for _, id := range []int{11, 15, 16, 20} {
+		if diagnosticButton(id) || !diagnosticsVisible(true, id) || diagnosticsVisible(false, id) {
+			t.Errorf("control %d affected diagnostics visibility", id)
+		}
+	}
+}
+
+func TestDisplayCaption(t *testing.T) {
+	for _, tc := range []struct{ shared, display string }{
+		{"Stop && download ZIP", "Stop & download ZIP"},
+		{"Additional diagnostics", "Additional diagnostics"},
+	} {
+		if got := displayCaption(tc.shared); got != tc.display {
+			t.Errorf("displayCaption(%q) = %q, want %q", tc.shared, got, tc.display)
 		}
 	}
 }

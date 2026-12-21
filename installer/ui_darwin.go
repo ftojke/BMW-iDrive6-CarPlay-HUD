@@ -28,6 +28,7 @@ var mac = struct {
 	model            *uiModel
 	folder           string
 	lastHost, lastPt string
+	diagnostics      bool
 }{model: newUIModel(), lastHost: "169.254.199.119", lastPt: "22"}
 
 func cstr(s string) *C.char { return C.CString(strings.ReplaceAll(s, "\x00", "")) }
@@ -43,15 +44,21 @@ func render(reset bool, appended string) {
 	st, ap := cstr(m.status), cstr(appended)
 	defer C.free(unsafe.Pointer(st))
 	defer C.free(unsafe.Pointer(ap))
-	busy, r := 0, 0
-	if m.busy {
-		busy = 1
-	}
-	if reset {
-		r = 1
-	}
-	C.ak_apply(st, C.int(m.tone), C.int(m.progress), C.int(busy), ap, C.int(r))
+	C.ak_apply(st, C.int(m.tone), C.int(m.progress), cbool(m.busy), cbool(mac.diagnostics), ap, cbool(reset))
 }
+
+func cbool(v bool) C.int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+//export goButtonCaption
+func goButtonCaption(id C.int) *C.char { return cstr(displayCaption(uiButtons[int(id)])) }
+
+//export goControlEnabled
+func goControlEnabled(id, busy C.int) C.int { return cbool(controlEnabled(int(id), busy != 0)) }
 
 // Worker-side callbacks: safe from any goroutine.
 func workerReport(level int, msg string) {
@@ -97,8 +104,16 @@ func goShouldQuit() C.int {
 }
 
 //export goClick
-func goClick(id C.int) {
-	switch int(id) {
+func goClick(control C.int) {
+	id := int(control)
+	if !controlEnabled(id, mac.model.busy) {
+		return
+	}
+	if visible := diagnosticsVisible(mac.diagnostics, id); visible != mac.diagnostics {
+		mac.diagnostics = visible
+		render(false, "")
+	}
+	switch id {
 	case 15:
 		if mac.folder == "" {
 			return
@@ -118,8 +133,8 @@ func goClick(id C.int) {
 		}
 		return
 	}
-	action := uiActions[int(id)]
-	if action == "" || mac.model.busy {
+	action := uiActions[id]
+	if action == "" {
 		return
 	}
 	var h, p, w *C.char
@@ -138,7 +153,7 @@ func goClick(id C.int) {
 	}
 	// The secure field keeps the password for this endpoint until the user
 	// clears it, changes the endpoint, or quits. It is never written to disk.
-	mac.model.begin(uiButtons[int(id)])
+	mac.model.begin(displayCaption(uiButtons[id]))
 	render(true, "")
 	folder := mac.folder
 	go runAction(action, endpoint, pass, folder, workerReport, workerConfirm)

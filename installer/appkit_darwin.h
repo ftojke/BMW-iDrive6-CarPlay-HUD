@@ -10,13 +10,16 @@ void goClick(int id);
 void goFieldsChanged(char *host, char *port);
 void goEvent(int level, char *msg);
 int goShouldQuit(void);
+// The caller frees the caption with free().
+char *goButtonCaption(int id);
+int goControlEnabled(int id, int busy);
 
 // Build the window and run NSApp. Blocks until the app quits. Main thread.
 void ak_run(const char *version);
 // Queue a worker event for goEvent on the main queue. Any thread.
 void ak_post(int level, const char *msg);
-// Update status line, progress bar, busy state and log. Main thread.
-void ak_apply(const char *status, int tone, int progress, int busy, const char *append, int resetLog);
+// Update status, progress, controls, diagnostics visibility and log. Main thread.
+void ak_apply(const char *status, int tone, int progress, int busy, int diagnostics, const char *append, int resetLog);
 void ak_clear_password(void);
 void ak_focus_password(void);
 // Copies of the field contents; caller frees each with free(). Main thread.

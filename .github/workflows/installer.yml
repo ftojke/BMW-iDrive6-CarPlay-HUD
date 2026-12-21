@@ -16,6 +16,8 @@ jobs:
       TOOLCHAIN_REPO: https://github.com/luka-dev/qnx65-armv7-toolchain
       # Last commit before the Debian 13 / binutils 2.47 upgrade, which breaks the 8.5 build.
       TOOLCHAIN_COMMIT: baa45224f18ae6b13c2e9c77c6663bb8181eb6a1
+      # Check binary shipped in v0.9.1-beta.
+      CHECK_ARM_SHA256: 289b5d61549072da0f0e4d9f48793e5e51542314df2eb41c79cc51a1e092a7b6
     steps:
       - uses: actions/checkout@v4
       - name: Restore check.arm
@@ -44,15 +46,16 @@ jobs:
       - name: Build check.arm
         if: steps.cache.outputs.cache-hit != 'true'
         run: sh installer/guard/build.sh
-      - name: Show check.arm
+      - name: Verify check.arm
         run: |
           file installer/guard/check.arm
-          sha256sum installer/guard/check.arm
+          echo "$CHECK_ARM_SHA256  installer/guard/check.arm" | sha256sum -c -
       - uses: actions/upload-artifact@v4
         with:
           name: check-arm
           path: installer/guard/check.arm
           if-no-files-found: error
+          retention-days: 7
 
   installer:
     needs: check-arm
@@ -113,6 +116,7 @@ jobs:
           name: windows-installer
           path: build/windows-installer/*.exe
           if-no-files-found: error
+          retention-days: 7
       - name: Install Pillow
         run: python -m pip install Pillow
       - name: Smoke test installer
@@ -128,6 +132,7 @@ jobs:
           name: installer-preview
           path: preview.png
           if-no-files-found: error
+          retention-days: 7
 
   host-tests:
     runs-on: ubuntu-latest

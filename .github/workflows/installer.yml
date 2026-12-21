@@ -2,6 +2,7 @@ name: Installer
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -23,12 +24,23 @@ jobs:
         with:
           path: installer/guard/check.arm
           key: check-arm-${{ env.TOOLCHAIN_COMMIT }}-${{ hashFiles('installer/guard/check.c', 'installer/guard/build.sh') }}
-      - name: Build QNX toolchain
+      - name: Restore QNX toolchain image
+        id: image
         if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: /tmp/qnx65-armv7-toolchain-8.5.tar
+          key: qnx-image-${{ env.TOOLCHAIN_COMMIT }}
+      - name: Load QNX toolchain image
+        if: steps.cache.outputs.cache-hit != 'true' && steps.image.outputs.cache-hit == 'true'
+        run: docker load -i /tmp/qnx65-armv7-toolchain-8.5.tar
+      - name: Build QNX toolchain
+        if: steps.cache.outputs.cache-hit != 'true' && steps.image.outputs.cache-hit != 'true'
         run: |
           git clone "$TOOLCHAIN_REPO" /tmp/tc
           git -C /tmp/tc checkout -q "$TOOLCHAIN_COMMIT"
           docker build --target base-env --build-arg BASE=base-8.5 -t qnx65-armv7-toolchain:8.5 /tmp/tc
+          docker save -o /tmp/qnx65-armv7-toolchain-8.5.tar qnx65-armv7-toolchain:8.5
       - name: Build check.arm
         if: steps.cache.outputs.cache-hit != 'true'
         run: sh installer/guard/build.sh

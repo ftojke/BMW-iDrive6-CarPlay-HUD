@@ -7,7 +7,7 @@
 // The Waze-critical gate: route guidance is drawn only while sourceSupportsRouteGuidance (0x5201/0x14)
 // is 1. iOS sets that flag from the nav app's mapTemplateShouldProvideNavigationMetadata. Apple Maps,
 // Google Maps, AMap (with its setting) and Waze 5.4.0+ send 1; older Waze sends 0, so we draw nothing
-// (fail-clean) instead of a stale or wrong arrow. There is no per-app code: any app that opts in works.
+// (fail-clean) instead of a stale or wrong arrow. The opt-in gate is independent of the app.
 //
 // Pure, no I/O, strict C++98. Timing (approach, grace, clear, in-place updates) is NOT here; it is the
 // reused kombi_nav Core's job. This module only answers "is guidance on?" and "what is the current
@@ -100,6 +100,7 @@ struct RgiDiag {
 class RgiState {
 public:
     static const int64_t kDefaultLanesWithinM = 800;
+    static const int64_t kAppleShowingMaxM    = 1200;
     static const int64_t kLanesSlackM         = 200;
     static const int64_t kLaneHoldBackM       = 150;
 
@@ -107,10 +108,12 @@ public:
         : cur_index_(-1), last_index_(-1), dist_m_(0), has_dist_(false),
           unit_system_(kombi::USYS_METRIC),
           lane_index_(0), has_lane_index_(false), has_lane_showing_(false),
-          lanes_within_m_(kDefaultLanesWithinM), lanes_near_(false), lanes_near_idx_(-1) {}
+          lanes_within_m_(kDefaultLanesWithinM), auto_lane_range_(true),
+          lanes_near_(false), lanes_near_idx_(-1) {}
 
     void setLanesWithinMeters(int64_t m) {
         lanes_within_m_ = (m >= 0) ? m : kDefaultLanesWithinM;
+        auto_lane_range_ = (m < 0);
     }
 
     // Feeds one parsed control-session message. Returns true if it was a Route Guidance message.
@@ -172,10 +175,12 @@ public:
         if ((out.arrival || diag_.route_state == iap2::RS_ARRIVED) && !destination_.empty()) {
             out.road = destination_;
             out.road_is_fallback = false;
+        } else if (diag_.source_name == "Apple Maps" && !out.arrival &&
+                   diag_.route_state != iap2::RS_ARRIVED && usefulInstruction(*man)) {
+            out.road = man->description;
+            out.road_is_fallback = false;
         } else if (!man->after_road.empty()) {
-            out.road = (diag_.source_name == "Apple Maps" && !out.arrival &&
-                        diag_.route_state != iap2::RS_ARRIVED && usefulInstruction(*man))
-                       ? man->description : man->after_road;
+            out.road = man->after_road;
             out.road_is_fallback = false;
         } else {
             out.road = current_road_;
@@ -224,8 +229,8 @@ public:
     //   1. Smart lane hold: retains a maneuver's lanes if the app sends them once and clears
     //      LaneGuidanceShowing before the turn is reached (released on maneuver change, arrival, or
     //      driving > kLaneHoldBackM past the minimum distance seen).
-    //   2. Distance gate: shows lanes within lanes_within_m_ (default 800 m, +200 m slack once shown;
-    //      0 = any distance) so intermediate highway/boulevard lane updates far from the turn do not flap.
+    //   2. Default 800 m (+200 m slack), or up to 1200 m for an explicit Apple Maps
+    //      show request with a decoded row. Manual distance overrides take precedence.
     bool kombiLanes(kombi::Lanes& out) const {
         out.clear();
         if (!guidanceOn() || diag_.route_state == iap2::RS_ARRIVED) {
@@ -289,6 +294,12 @@ public:
         }
         if (lanes_within_m_ > 0 && has_eff_dist && eff_dist_m > 0) {
             int64_t limit = lanes_within_m_ + (lanes_near_ ? kLanesSlackM : 0);
+            // Keep an already visible row across a brief showing=0, but never
+            // activate a previously hidden, cached row at the extended range.
+            if (auto_lane_range_ && man && man->present && diag_.source_name == "Apple Maps" &&
+                has_lane_showing_ && ((!live.empty() && diag_.lane_showing) ||
+                                      (live.empty() && lanes_near_)))
+                limit = kAppleShowingMaxM;
             lanes_near_ = (eff_dist_m <= limit);
             if (!lanes_near_) return false;
         }
@@ -393,16 +404,28 @@ private:
                (t >= IM_ROUNDABOUT_EXIT_1 && t <= IM_ROUNDABOUT_EXIT_19);
     }
 
-    // Prefer a short instruction only if it keeps the complete street or
-    // route label. "Turn right" alone would throw away the useful road name.
+    static bool namedTarget(const std::string& text, const std::string& prefix) {
+        // tlvStr normalizes line breaks to " / ". An empty line is not a target.
+        return text.compare(0, prefix.size(), prefix) == 0 &&
+               text.find_first_not_of(" /", prefix.size()) != std::string::npos &&
+               text[text.size() - 1] != ' ';
+    }
+
+    // Apple sometimes names the road *after* the merge in after_road.
+    // Only accept a standalone label with a named target and matching maneuver.
     static bool usefulInstruction(const CachedManeuver& m) {
         const std::string& text = m.description;
         const std::string& road = m.after_road;
-        if (road.empty() || text.size() <= road.size() || text.size() > 40 ||
-            isRoundaboutType(m.type) || m.junction_type == 1 ||
-            m.type == IM_START_ROUTE || m.type == IM_START_ROUTE_U_TURN) return false;
+        if (text.empty() || text.size() > 40 || isRoundaboutType(m.type) || m.junction_type == 1)
+            return false;
         for (size_t i=0; i<text.size(); ++i)
             if ((unsigned char)text[i] < 32) return false;
+        if (m.type == IM_START_ROUTE || m.type == IM_START_ROUTE_U_TURN)
+            return namedTarget(text, "Start on ");
+        if ((m.type == IM_STRAIGHT || m.type == IM_ON_RAMP) && namedTarget(text, "Merge onto "))
+            return true;
+        // For all other instructions require a complete road label, not a substring.
+        if (road.empty() || text.size() <= road.size()) return false;
         size_t at = text.find(road);
         if (at == std::string::npos) return false;
         size_t end = at + road.size();
@@ -712,6 +735,7 @@ private:
     bool has_lane_index_;
     bool has_lane_showing_;
     int64_t lanes_within_m_;
+    bool auto_lane_range_;
     mutable LaneHoldState lane_hold_;
     mutable bool lanes_near_;
     mutable int  lanes_near_idx_;

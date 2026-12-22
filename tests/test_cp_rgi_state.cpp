@@ -247,13 +247,13 @@ static int test_lanes_decode_hold_and_distance_gate() {
 
     feed(st, maneuver(0, IM_LEFT_TURN, "Jurija Gagarina", 0));
 
-    // At 1200 m (> 800 m gate): lanes are captured for hold, but gated from KOMBI display.
+    // Outside the Apple Maps ceiling, even an explicit show request is gated.
     std::vector<uint8_t> u1;
     t::u8(u1,  iap2::RGU_ROUTE_STATE,     iap2::RS_ROUTE_SET);
     t::str(u1, iap2::RGU_SOURCE_NAME,     "Apple Maps");
     t::u8(u1,  iap2::RGU_SOURCE_SUPPORTS, 1);
     t::u16(u1, iap2::RGU_MANEUVER_LIST,   0);
-    t::u32(u1, iap2::RGU_DIST_MANEUVER,   1200);
+    t::u32(u1, iap2::RGU_DIST_MANEUVER,   1201);
     t::u16(u1, iap2::RGU_LANE_CUR_INDEX,  3);
     t::u8(u1,  iap2::RGU_LANE_SHOWING,    1);
     feed(st, t::framed(iap2::MSG_RG_UPDATE, u1));
@@ -261,16 +261,18 @@ static int test_lanes_decode_hold_and_distance_gate() {
     kombi::Lanes kl;
     CHECK(!st.kombiLanes(kl));
 
-    // App clears LaneGuidanceShowing=0 at 950 m, then car approaches 750 m (<= 800 m): held lanes appear!
+    // A hidden row cannot start early on a clear. The normal hold still works at 750 m.
     std::vector<uint8_t> u2;
     t::u8(u2,  iap2::RGU_LANE_SHOWING,  0);
-    t::u32(u2, iap2::RGU_DIST_MANEUVER, 750);
     feed(st, t::framed(iap2::MSG_RG_UPDATE, u2));
-
+    feed(st, update(iap2::RS_ROUTE_SET, NULL, -1, 0, 950, 1));
+    CHECK(!st.kombiLanes(kl));
+    feed(st, update(iap2::RS_ROUTE_SET, NULL, -1, 0, 750, 1));
     CHECK(st.kombiLanes(kl));
     CHECK_EQ(kl.size(), 3u);
     CHECK_EQ(kl[0].kind,  kombi::LANE_TAKE);
     CHECK_EQ(kl[0].arrow, kombi::DIR_LEFT);
+    CHECK_EQ(kl[0].extra, 1u << kombi::DIR_STRAIGHT);
     CHECK_EQ(kl[1].kind,  kombi::LANE_TAKE);
     CHECK_EQ(kl[1].arrow, kombi::DIR_LEFT);
     CHECK_EQ(kl[2].kind,  kombi::LANE_OTHER);
@@ -553,6 +555,80 @@ static int test_auto_unit_detection() {
     return 0;
 }
 
+static void test_apple_lane_range() {
+    RgiState st;
+    kombi::Lanes lanes;
+    feed(st, update(iap2::RS_ROUTE_SET, "Apple Maps", 1, 0, 1096, 2));
+    feed(st, maneuver(0, IM_STRAIGHT, "Main Road", 1));
+    std::vector<uint8_t> lp, idx, show, hide;
+    const int straight[] = {0};
+    t::u16(lp, iap2::RGL_INDEX, 3);
+    t::laneInfo(lp, 0, 1, straight, 1, 0);
+    t::u16(idx, iap2::RGU_LANE_CUR_INDEX, 3);
+    t::u8(show, iap2::RGU_LANE_SHOWING, 1);
+    t::u8(hide, iap2::RGU_LANE_SHOWING, 0);
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, idx));
+    feed(st, t::framed(iap2::MSG_RG_LANE, lp));
+    CHECK(!st.kombiLanes(lanes)); // no explicit show
+    feed(st, update(iap2::RS_ROUTE_SET, NULL, -1, 0, 800, 2));
+    CHECK(st.kombiLanes(lanes));
+    feed(st, update(iap2::RS_ROUTE_SET, NULL, -1, 0, 1096, 2));
+    CHECK(!st.kombiLanes(lanes));
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, show));
+    CHECK(st.kombiLanes(lanes));
+    CHECK_EQ(lanes.size(), 1);
+    feed(st, update(iap2::RS_ROUTE_SET, NULL, -1, 0, 1200, 2));
+    CHECK(st.kombiLanes(lanes));
+    feed(st, update(iap2::RS_ROUTE_SET, NULL, -1, 0, 1201, 2));
+    CHECK(!st.kombiLanes(lanes)); // no slack above 1200
+    feed(st, update(iap2::RS_ROUTE_SET, "Google Maps", 1, 0, 1096, 2));
+    CHECK(!st.kombiLanes(lanes));
+    feed(st, update(iap2::RS_ROUTE_SET, "Apple Maps", 1, 0, 1096, 2));
+    st.setLanesWithinMeters(800);
+    CHECK(!st.kombiLanes(lanes));
+    st.setLanesWithinMeters(-1);
+    CHECK(st.kombiLanes(lanes));
+    feed(st, t::framed(iap2::MSG_RG_UPDATE, hide));
+    CHECK(st.kombiLanes(lanes)); // brief clear after a visible row
+    feed(st, maneuver(1, IM_LEFT_TURN, "B Street", 1));
+    feed(st, update(iap2::RS_ROUTE_SET, NULL, -1, 1, 200, 2));
+    CHECK(!st.kombiLanes(lanes));
+}
+
+static void test_apple_merge_and_start() {
+    struct Case { int type; const char *road, *text, *expected; };
+    const Case cases[] = {
+        {IM_STRAIGHT, "M62", "Merge onto M621", "Merge onto M621"},
+        {IM_STRAIGHT, "A642", "Merge onto M62", "Merge onto M62"},
+        {IM_STRAIGHT, "M1 N", "Merge onto M62", "Merge onto M62"},
+        {IM_STRAIGHT, "M621", "Merge onto M62", "Merge onto M62"},
+        {IM_ON_RAMP, NULL, "Merge onto M62", "Merge onto M62"},
+        {IM_START_ROUTE, "Main Rd", "Start on Main Rd", "Start on Main Rd"},
+        {IM_START_ROUTE, NULL, "Start on A1", "Start on A1"},
+        {IM_START_ROUTE, "Main Rd", "Start on   ", "Main Rd"},
+        {IM_STRAIGHT, "M62", "Merge onto  ", "M62"},
+        {IM_STRAIGHT, "A1", "Merge onto M62\n", "A1"},
+        {IM_STRAIGHT, "M62", "Continue on M621", "M62"},
+        {IM_ENTER_ROUNDABOUT, "A1", "Merge onto M62", "A1"}
+    };
+    for (unsigned i=0; i<sizeof(cases)/sizeof(cases[0]); ++i) {
+        RgiState st;
+        feed(st, update(iap2::RS_ROUTE_SET, "Apple Maps", 1, 0, 370, 1));
+        feed(st, maneuver(0, cases[i].type, cases[i].road, 1));
+        std::vector<uint8_t> pm;
+        t::u16(pm, iap2::RGM_INDEX, 0);
+        t::str(pm, iap2::RGM_DESCRIPTION, cases[i].text);
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, pm));
+        CpView v;
+        CHECK(st.currentView(v));
+        CHECK_STR(v.road, cases[i].expected);
+        CHECK(!v.road_is_fallback);
+        feed(st, update(iap2::RS_ROUTE_SET, "Google Maps", 1, 0, 370, 1));
+        CHECK(st.currentView(v));
+        CHECK_STR(v.road, cases[i].road ? cases[i].road : "Current Rd");
+    }
+}
+
 static void test_instruction_labels() {
     RgiState st;
     feed(st, update(iap2::RS_ROUTE_SET, "Apple Maps", 1, 9, 241, 12));
@@ -584,6 +660,8 @@ static void test_instruction_labels() {
 }
 
 int main() {
+    test_apple_lane_range();
+    test_apple_merge_and_start();
     test_instruction_labels();
     test_supported_app_draws();
     test_old_waze_fail_clean();

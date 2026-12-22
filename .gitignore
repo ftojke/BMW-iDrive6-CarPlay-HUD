@@ -17,6 +17,7 @@ docs/
 
 /CarPlay-HUD-Logs-*.zip
 /build/native-tools/
+/build/issue19/
 /build/windows-installer/
 /installer/payload/
 /installer/*.syso

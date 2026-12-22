@@ -867,22 +867,22 @@ inline void drawLaneBranch(Canvas& c, float x, int dir, bool take) {
     const float side = dir == kombi::DIR_LEFT || dir == kombi::DIR_HALF_LEFT ? -1.0f : 1.0f;
     const float dx = straight ? 0 : side * (slight ? 0.707107f : 1);
     const float dy = straight ? -1 : (slight ? -0.707107f : 0);
-    const float y = straight ? 121 : (slight ? 136 : 133);
-    const float length = straight ? 0 : (slight ? 8 : 6);
-    const float hw = c.S(take ? 1.85f : 1.45f);
+    const float y = straight ? 117 : (slight ? 132 : 129);
+    const float length = straight ? 0 : (slight ? 9 : 6);
+    const float hw = c.S(take ? 2.35f : 1.85f);
     BentArrowSdf a;
     a.has_stem = true;
     a.stem.ax = a.stem.bx = c.X(x);
-    a.stem.ay = c.Y(150); a.stem.by = c.Y(y);
+    a.stem.ay = c.Y(145); a.stem.by = c.Y(y);
     a.stem.hw = hw; a.stem.round_cap = true;
     a.has_arm = !straight;
     a.arm.ax = c.X(x); a.arm.ay = c.Y(y);
     a.arm.bx = c.X(x + dx*length); a.arm.by = c.Y(y + dy*length);
     a.arm.hw = hw; a.arm.round_cap = true;
     a.has_head = true;
-    a.head = makeArrowHead(a.arm.bx, a.arm.by, dx, dy, c.S(straight ? 6 : 4.5f), c.S(5));
-    const uint8_t light = take ? 255 : 88;
-    c.paintSdf(x-11, 114, x+11, 153, a, light, light, light, 1, false);
+    a.head = makeArrowHead(a.arm.bx, a.arm.by, dx, dy, c.S(straight ? 7 : 5), c.S(5.75f));
+    const uint8_t light = take ? 255 : 140;
+    c.paintSdf(x-12, 109, x+12, 149, a, light, light, light, 1, false);
 }
 
 inline void drawLaneRow(Canvas& c, const kombi::Lanes& lanes) {
@@ -980,26 +980,27 @@ inline void drawCountdownBar(Canvas& c, float bar_ratio) {
 
 } // namespace detail
 
-// Renders the High-Guidance card into an inset buffer of size inset_w x inset_h (BGRA8888, row_stride >= inset_w*4).
-// Retain the entire native row for shapes that would be ambiguous in
-// a compact PiP cell. Never omit one lane or change its relative position.
+// Prefer the native BMW row even in GS3. Only replace it when a distinct
+// branch is present and the entire row can be drawn without ambiguity.
 inline bool canDrawLanes(const kombi::Lanes& lanes) {
     if (lanes.empty() || lanes.size() > kombi::LANE_MAX) return false;
     const unsigned allowed = (1u << kombi::DIR_STRAIGHT) | (1u << kombi::DIR_LEFT) |
         (1u << kombi::DIR_RIGHT) | (1u << kombi::DIR_HALF_LEFT) | (1u << kombi::DIR_HALF_RIGHT);
-    bool take = false;
+    bool take = false, combined = false;
     for (size_t i=0; i<lanes.size(); ++i) {
         const kombi::Lane& l = lanes[i];
         if (l.arrow > 7 || !(allowed & (1u << l.arrow)) || (l.extra & ~allowed)) return false;
         if (l.kind != kombi::LANE_TAKE && l.kind != kombi::LANE_OTHER) return false;
         unsigned mask = l.extra | (1u << l.arrow);
+        if (mask & (mask - 1)) combined = true;
         if (((mask & (1u << kombi::DIR_LEFT)) && (mask & (1u << kombi::DIR_HALF_LEFT))) ||
             ((mask & (1u << kombi::DIR_RIGHT)) && (mask & (1u << kombi::DIR_HALF_RIGHT)))) return false;
         if (l.kind == kombi::LANE_TAKE) take = true;
     }
-    return take;
+    return take && combined;
 }
 
+// BGRA8888 inset, row_stride >= inset_w*4.
 inline void renderInsetBgra(uint8_t* dst, int inset_w, int inset_h, int row_stride,
                             const RenderParams& params) {
     if (!dst || inset_w <= 0 || inset_h <= 0 || row_stride < inset_w * 4) return;

@@ -189,6 +189,8 @@ static void test_pip_setup_and_graph_patching() {
             CHECK(fabs(d0 - d1) < 1e-6);
             CHECK(fabs((d0 - d2) - 3952.0) < 1e-6);
             CHECK(pos_750 >= (d0 - d2) && pos_750 <= d0);
+            double pos_1200 = cp::hg::computeRoutePositionM(true, 1200, 220);
+            CHECK(pos_1200 >= (d0 - d2) && pos_1200 <= d0);
             CHECK(pos_near >= (d0 - d2) && pos_near <= d0);
             ++seen_1b;
         }
@@ -207,17 +209,33 @@ static void test_pip_lanes() {
     std::vector<uint8_t> buf(277*160*4);
     cp::hg::renderInsetBgra(&buf[0],277,160,277*4,p);
     // Second cell centered at x=120. Grey straight, white right and stem.
-    CHECK_EQ(buf[(124*277+120)*4],88);
-    CHECK_EQ(buf[(133*277+126)*4],255);
-    CHECK_EQ(buf[(146*277+120)*4],255);
-    CHECK_EQ(buf[(146*277+86)*4],88);
+    CHECK_EQ(buf[(121*277+120)*4],140);
+    CHECK_EQ(buf[(129*277+126)*4],255);
+    CHECK_EQ(buf[(143*277+120)*4],255);
+    CHECK_EQ(buf[(143*277+86)*4],140);
+    CHECK_EQ(buf[(150*277+120)*4],0);
     p.lanes[1] = Lane(LANE_TAKE,DIR_STRAIGHT,1u << DIR_HALF_LEFT);
     cp::hg::renderInsetBgra(&buf[0],277,160,277*4,p);
     CHECK_EQ(buf[(124*277+120)*4],255);
-    CHECK_EQ(buf[(130*277+114)*4],88);
+    CHECK_EQ(buf[(126*277+114)*4],140);
     p.lanes.push_back(Lane(LANE_OTHER,DIR_UTURN_LEFT));
     CHECK(!cp::hg::canDrawLanes(p.lanes));
-    p.lanes.assign(8,Lane(LANE_TAKE,DIR_STRAIGHT));
+    // Native BMW arrows must leave the full-size maneuver untouched in GS3.
+    p.lanes.clear();
+    std::vector<uint8_t> plain(buf.size());
+    cp::hg::renderInsetBgra(&plain[0],277,160,277*4,p);
+    for (size_t n=4; n<=8; n+=2) {
+        p.lanes.assign(n,Lane(LANE_OTHER,DIR_HALF_RIGHT));
+        p.lanes[1] = Lane(LANE_TAKE, DIR_LEFT);
+        CHECK(!cp::hg::canDrawLanes(p.lanes));
+        cp::hg::renderInsetBgra(&buf[0],277,160,277*4,p);
+        CHECK(buf == plain);
+    }
+    p.lanes[1] = Lane(LANE_TAKE,DIR_LEFT,1u << DIR_LEFT);
+    CHECK(!cp::hg::canDrawLanes(p.lanes)); // duplicate direction
+    p.lanes[1] = Lane(LANE_TAKE,DIR_LEFT,1u << DIR_HALF_LEFT);
+    CHECK(!cp::hg::canDrawLanes(p.lanes)); // overlapping branches
+    p.lanes[1] = Lane(LANE_TAKE,DIR_LEFT,1u << DIR_STRAIGHT);
     CHECK(cp::hg::canDrawLanes(p.lanes));
     p.lanes.push_back(Lane(LANE_OTHER,DIR_STRAIGHT));
     CHECK(!cp::hg::canDrawLanes(p.lanes));

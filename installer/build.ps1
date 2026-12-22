@@ -1,5 +1,5 @@
 # Run from a Windows x64 machine with Go 1.27.5+, MinGW windres, and guard/check.arm built.
-param([switch]$TestsOnly)
+param([switch]$TestsOnly, [switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $env:CGO_ENABLED='0'
@@ -16,6 +16,7 @@ function Copy-Payload([string]$Source,[string]$Name,[switch]$LF) {
 }
 Copy-Payload '../build/libnbt_carplay_hud_real.so' 'libnbt_carplay_hud.so'
 Copy-Payload '../build/cphud-hg' 'cphud-hg'
+Copy-Payload '../build/cphud-most' 'cphud-most'
 Copy-Payload '../build/cphud-waze' 'cphud-waze'
 Copy-Payload '../hook/mm-ipod-wrapper.sh' 'mm-ipod-wrapper.sh' -LF
 Copy-Payload '../hook/iap2_ident.cfgfrag' 'iap2_ident.cfgfrag' -LF
@@ -29,6 +30,7 @@ foreach($name in 'golang.org/x/crypto','golang.org/x/sys') {
     $mod = go list -m -f "{{.Dir}}" $name
     $licenseText += [Environment]::NewLine + $name + [Environment]::NewLine + (Get-Content "$mod/LICENSE" -Raw)
 }
+$licenseText += [Environment]::NewLine + (Get-Content ../src/most/NOTICE -Raw)
 [IO.File]::WriteAllText("$PSScriptRoot/payload/LICENSE.txt",$licenseText)
 if (-not (Get-Command windres -ErrorAction SilentlyContinue)) {
     $env:PATH=(Resolve-Path ../../_toolchain/w64devkit/bin).Path+';'+$env:PATH
@@ -37,8 +39,10 @@ windres -i app.rc -o app_windows_amd64.syso -O coff
 if($LASTEXITCODE){throw "Resource compilation failed"}
 go mod verify
 if($LASTEXITCODE){throw 'Go module verification failed'}
-go test -timeout 60s -count=1 -v ./...
-if($LASTEXITCODE){throw 'Windows tests failed'}
+if (!$BuildOnly -or $TestsOnly) {
+    go test -timeout 60s -count=1 -v ./...
+    if($LASTEXITCODE){throw 'Windows tests failed'}
+}
 if ($TestsOnly) {return}
 $version = (Get-Content payload/VERSION -Raw).Trim()
 $exe=Join-Path $dest "BMW-CarPlay-HUD-Installer-$version.exe"

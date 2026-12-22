@@ -67,7 +67,7 @@ func checkBundle() error {
 	if !versionRE.MatchString(version()) {
 		return errors.New("Invalid embedded version")
 	}
-	for _, f := range []string{"libnbt_carplay_hud.so", "cphud-waze", "cphud-hg", "check"} {
+	for _, f := range []string{"libnbt_carplay_hud.so", "cphud-waze", "cphud-hg", "cphud-most", "check"} {
 		if !elf(payload(f)) {
 			return fmt.Errorf("Invalid embedded ARM binary: %s", f)
 		}
@@ -435,10 +435,37 @@ func (e *engine) start(action string) error {
 		return errors.New("Cannot confirm initial read-only state of /fs/sda0. Refusing to start")
 	}
 	e.report(40, "Verified read-only before changes")
+	selected := payload
 	if action != "uninstall" {
+		e.report(41, "Detecting cluster connection in RAM. This can take 40 seconds")
+		if err = e.send("detect", payload("cphud-most")); err != nil {
+			return err
+		}
+		transport, detectErr := e.text("chmod 700 " + p + ".detect && " + p + ".detect --detect")
+		if detectErr != nil {
+			return fmt.Errorf("Cluster detection failed before installation: %w", detectErr)
+		}
+		switch transport {
+		case "ETHERNET":
+			e.report(42, "Ethernet KOMBI detected. Using High Guidance.")
+		case "MOST":
+			e.report(42, "MOST HUDTerminal detected. Using experimental MOST guidance.")
+			selected = func(name string) []byte {
+				if name == "cphud-hg" {
+					return payload("cphud-most")
+				}
+				return payload(name)
+			}
+		default:
+			reason, known := strings.CutPrefix(transport, "UNKNOWN ")
+			if !known {
+				reason = fmt.Sprintf("unexpected detector reply %.200q", transport)
+			}
+			return fmt.Errorf("No Ethernet KOMBI or MOST HUDTerminal detected. Reason: %.300s. Wake the cluster and retry. No installation files changed", reason)
+		}
 		for i, name := range files {
 			e.report(42+i*5, "Verifying RAM copy of "+name)
-			if err = e.send(name, payload(name)); err != nil {
+			if err = e.send(name, selected(name)); err != nil {
 				return err
 			}
 		}
@@ -500,7 +527,7 @@ func (e *engine) start(action string) error {
 		}
 	} else {
 		for _, f := range files {
-			if err = e.verify(app+"/"+f, payload(f)); err != nil {
+			if err = e.verify(app+"/"+f, selected(f)); err != nil {
 				return err
 			}
 		}

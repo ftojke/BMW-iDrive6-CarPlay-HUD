@@ -12,6 +12,7 @@ import (
 )
 
 type fakeUnit struct {
+	transport                                       string
 	data                                            map[string][]byte
 	commands                                        []string
 	badUpload, wrongDriver, wrongBoard, badSelftest bool
@@ -21,7 +22,7 @@ type fakeUnit struct {
 }
 
 func unit(t *testing.T) *fakeUnit {
-	u := &fakeUnit{mode: "RO", data: map[string][]byte{bin: payload("cphud-hg"), config: []byte("[wifi]\n")}}
+	u := &fakeUnit{mode: "RO", transport: "ETHERNET", data: map[string][]byte{bin: payload("cphud-hg"), config: []byte("[wifi]\n")}}
 	u.data[driver], _ = os.ReadFile("../p0/20261104_214328/bin/ipod-drvr-iap2.so")
 	return u
 }
@@ -63,6 +64,15 @@ func (u *fakeUnit) run(cmd string, input []byte) ([]byte, error) {
 		}
 		u.data[strings.Split(cmd, "'")[1]] = input
 		return nil, nil
+	case strings.HasSuffix(cmd, ".detect --detect"):
+		path := strings.Fields(cmd)[2]
+		if cmd != "chmod 700 "+path+" && "+path+" --detect" || !bytes.Equal(u.data[path], payload("cphud-most")) {
+			return nil, errors.New("wrong detector")
+		}
+		if u.transport == "error" {
+			return nil, errors.New("detector failed")
+		}
+		return []byte(u.transport), nil
 	case strings.HasPrefix(cmd, "chmod 700 "):
 		return nil, nil
 	case strings.Contains(cmd, "NBT_CARPLAY_SELFTEST"):
@@ -71,6 +81,9 @@ func (u *fakeUnit) run(cmd string, input []byte) ([]byte, error) {
 		}
 		return nil, nil
 	case strings.HasPrefix(cmd, "rm -f "):
+		for _, path := range strings.Fields(cmd)[2:] {
+			delete(u.data, path)
+		}
 		return nil, nil
 	case strings.HasPrefix(cmd, "/dev/shmem/") && strings.HasSuffix(cmd, ".check"):
 		return []byte(u.mode), nil
@@ -134,6 +147,64 @@ func TestConfig(t *testing.T) {
 		}
 	}
 }
+func TestClusterSelection(t *testing.T) {
+	u := unit(t)
+	if len(u.data[driver]) == 0 {
+		t.Skip("requires local driver capture")
+	}
+	if bytes.Equal(payload("cphud-hg"), payload("cphud-most")) {
+		t.Fatal("duplicate modules")
+	}
+	for _, transport := range []string{"MOST", "ETHERNET", "MOST"} {
+		u.transport = transport
+		want := "cphud-hg"
+		if transport == "MOST" {
+			want = "cphud-most"
+		}
+		for _, action := range []string{"ram", "install"} {
+			before := u.data[app+"/cphud-hg"]
+			if err := trial(t, u).start(action); err != nil {
+				t.Fatal(transport, action, err)
+			}
+			expected := payload(want)
+			if action == "ram" {
+				expected = before
+			}
+			if !bytes.Equal(u.data[app+"/cphud-hg"], expected) {
+				t.Fatal(transport, action, "wrong installed module")
+			}
+			for path := range u.data {
+				if strings.HasPrefix(path, "/dev/shmem/") || path == app+"/cphud-most" || path == app+"/detect" {
+					t.Fatal("unexpected file", path)
+				}
+			}
+		}
+	}
+	for reply, reason := range map[string]string{
+		"":                 `unexpected detector reply ""`,
+		"UNKNOWN":          `unexpected detector reply "UNKNOWN"`,
+		"MOST\nETHERNET":   "unexpected detector reply",
+		"error":            "detector failed",
+		"UNKNOWN no reply": "Reason: no reply.",
+	} {
+		u.transport = reply
+		u.commands = nil
+		err := trial(t, u).start("install")
+		if err == nil || strings.Contains(strings.Join(u.commands, "\n"), "mount -uw") {
+			t.Fatal("unsafe selection", reply)
+		}
+		if !strings.Contains(err.Error(), reason) {
+			t.Fatal("missing reason", reply, err)
+		}
+		if !bytes.Equal(u.data[app+"/cphud-hg"], payload("cphud-most")) {
+			t.Fatal("existing module changed on failed detection")
+		}
+	}
+	if err := trial(t, u).start("uninstall"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLifecycle(t *testing.T) {
 	u := unit(t)
 	if len(u.data[driver]) == 0 {

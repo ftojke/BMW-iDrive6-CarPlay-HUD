@@ -41,7 +41,8 @@ Both methods require an ENET connection and SSH access already enabled on the he
 ### High-Guidance View and Progress Bar
 - Switches the HUD to the High-Guidance view when a turn is within 220 m.
 - Shows a perspective road graphic, turn arrows, roundabout exit numbers and a live countdown bar.
-- In RC3, supported High Guidance layouts show the recommended lane direction in white and additional permitted directions in grey when CarPlay provides them. Compact mode and unsupported rows use BMW's single arrow per lane.
+- RC5 uses BMW's native lane arrows in both views for ordinary lanes. When a lane has multiple directions and the whole row is supported, High Guidance draws the recommended branch in white and the other branches in grey. Unsupported rows keep BMW's single arrow per lane.
+- Apple Maps can request lanes up to 1,200 m before a maneuver. The default range without that request remains 800 m. Short Apple Maps instructions such as “Merge onto M621” and “Start on Main Street” keep the road named in the instruction.
 - Uses a pure black background so the graphic stays transparent on the windshield.
 - Works with Apple Maps, Google Maps, Yandex Navi, and Waze.
 - Uses 0% CPU when no route is active.

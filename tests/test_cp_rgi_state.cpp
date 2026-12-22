@@ -555,6 +555,65 @@ static int test_auto_unit_detection() {
     return 0;
 }
 
+static std::vector<uint8_t> phoneDistance(int metres, const char* text, int unit, int index) {
+    std::vector<uint8_t> p;
+    if (metres >= 0) t::u32(p, iap2::RGU_DIST_MANEUVER, (uint32_t)metres);
+    if (text) t::str(p, iap2::RGU_DIST_MAN_STR, std::string(text) + '\0');
+    if (unit >= 0) t::u8(p, iap2::RGU_DIST_MAN_UNITS, (uint8_t)unit);
+    if (index >= 0) t::u16(p, iap2::RGU_MANEUVER_LIST, (uint16_t)index);
+    return t::framed(iap2::MSG_RG_UPDATE, p);
+}
+
+// US distances repeat the phone's text, so each app keeps its own thresholds and steps.
+static void test_us_phone_distance_text() {
+    RgiState st;
+    CpView v;
+    feed(st, update(iap2::RS_ROUTE_SET, "Google Maps", 1, 0, 400, 2));
+    feed(st, maneuver(0, IM_RIGHT_TURN, "Main St", 0));
+    feed(st, maneuver(1, IM_LEFT_TURN, "Oak Ave", 0));
+
+    const struct { int metres; const char* phone; int du; const char* text; int unit; } cases[] = {
+        {152, "0.1",   iap2::DU_MILES, "0.1",  kombi::U_MI},   // Google Maps stays in miles
+        {0,   "0",     iap2::DU_FEET,  "0",    kombi::U_FT},   // and counts down to zero
+        {300, "0.2",   iap2::DU_MILES, "0.2",  kombi::U_MI},   // Apple Maps above 900 ft
+        {260, "800",   iap2::DU_FEET,  "800",  kombi::U_FT},   // 100 ft steps, not 850
+        {304, "1,000", iap2::DU_FEET,  "1000", kombi::U_FT},
+        {322, "0,2",   iap2::DU_MILES, "0.2",  kombi::U_MI},   // decimal comma
+        {152, "",      iap2::DU_FEET,  "500",  kombi::U_FT},   // unusable text: format metres
+        {152, "500 ft",iap2::DU_FEET,  "500",  kombi::U_FT},
+        {152, "4.5",   iap2::DU_FEET,  "500",  kombi::U_FT},
+        {152, "1.2.3", iap2::DU_MILES, "500",  kombi::U_FT},
+        {152, 0,       iap2::DU_FEET,  "500",  kombi::U_FT}
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        feed(st, phoneDistance(cases[i].metres, cases[i].phone, cases[i].du, 0));
+        CHECK(st.currentView(v));
+        CHECK_STR(v.dist_text, cases[i].text);
+        CHECK_EQ(v.kombi_unit, cases[i].unit);
+        CHECK_EQ(v.dist_m, cases[i].metres);
+    }
+
+    // Old text never outlives its metres or its maneuver.
+    feed(st, phoneDistance(260, "800", iap2::DU_FEET, 0));
+    feed(st, phoneDistance(91, 0, -1, 0));
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "300");
+    feed(st, phoneDistance(260, "800", iap2::DU_FEET, 0));
+    feed(st, phoneDistance(-1, 0, -1, 1));
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "");
+
+    // UK and metric keep their existing formatting.
+    feed(st, phoneDistance(304, "330", iap2::DU_YARDS, 1));
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "0.2");
+    CHECK_EQ(v.kombi_unit, kombi::U_MI);
+    feed(st, phoneDistance(260, "260", iap2::DU_M, 1));
+    CHECK(st.currentView(v));
+    CHECK_STR(v.dist_text, "250");
+    CHECK_EQ(v.kombi_unit, kombi::U_M);
+}
+
 static void test_apple_lane_range() {
     RgiState st;
     kombi::Lanes lanes;
@@ -675,5 +734,6 @@ int main() {
     test_lanes_decode_hold_and_distance_gate();
     test_follow_start_marker_and_fallbacks();
     test_auto_unit_detection();
+    test_us_phone_distance_text();
     TEST_RETURN();
 }

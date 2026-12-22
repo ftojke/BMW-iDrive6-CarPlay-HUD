@@ -106,7 +106,7 @@ public:
 
     RgiState()
         : cur_index_(-1), last_index_(-1), dist_m_(0), has_dist_(false),
-          unit_system_(kombi::USYS_METRIC),
+          phone_dist_unit_(kombi::U_FT), unit_system_(kombi::USYS_METRIC),
           lane_index_(0), has_lane_index_(false), has_lane_showing_(false),
           lanes_within_m_(kDefaultLanesWithinM), auto_lane_range_(true),
           lanes_near_(false), lanes_near_idx_(-1) {}
@@ -189,7 +189,7 @@ public:
         resolveEffectiveDistance(man, out.has_dist, out.dist_m);
         if (out.has_dist) {
             std::string text; int unit;
-            kombi::formatDistance(out.dist_m, unit_system_, text, unit);
+            formatManeuverDistance(out.dist_m, text, unit);
             out.dist_text = text;
             out.kombi_unit = unit;
         } else {
@@ -212,7 +212,7 @@ public:
             out.has_dist = true;
             out.dist_m = dist_m_;
             std::string text; int unit;
-            kombi::formatDistance(out.dist_m, unit_system_, text, unit);
+            formatManeuverDistance(out.dist_m, text, unit);
             out.dist_text = text;
             out.kombi_unit = unit;
         } else {
@@ -330,6 +330,7 @@ public:
         destination_.clear();
         has_dist_ = false;
         dist_m_ = 0;
+        phone_dist_text_.clear();
         lane_index_ = 0;
         has_lane_index_ = false;
         has_lane_showing_ = false;
@@ -541,6 +542,49 @@ private:
         }
     }
 
+    // Accepts a plain number such as "0.2", "1,000" or "900". Anything else is rejected so
+    // the caller falls back to formatting the metres.
+    static bool normalizeUsDistance(const std::string& in, int unit, std::string& out) {
+        out.clear();
+        if (in.empty() || in.size() > 7) return false;
+        bool point = false;
+        for (size_t i = 0; i < in.size(); ++i) {
+            const char c = in[i];
+            if (c >= '0' && c <= '9') { out += c; continue; }
+            if ((c != '.' && c != ',') || i == 0 || i + 1 == in.size() || point) return false;
+            if (c == ',' && in.size() - i == 4) continue;   // thousands separator
+            if (unit == kombi::U_FT) return false;
+            out += '.';
+            point = true;
+        }
+        return true;
+    }
+
+    // Apple Maps and Google Maps switch units and round differently, so US distances repeat
+    // the phone's own text. It is only valid together with the metres from the same update.
+    void observePhoneDistance(const uint8_t* p, size_t n, bool got_dist) {
+        iap2::Tlv field;
+        const bool has_text = iap2::tlvFind(p, n, iap2::RGU_DIST_MAN_STR, field);
+        if (!got_dist && !has_text) return;
+        phone_dist_text_.clear();
+        uint32_t du;
+        if (!iap2::tlvU(p, n, iap2::RGU_DIST_MAN_UNITS, du)) return;
+        if (du != iap2::DU_MILES && du != iap2::DU_FEET) return;
+        phone_dist_unit_ = du == iap2::DU_MILES ? kombi::U_MI : kombi::U_FT;
+        std::string text;
+        if (normalizeUsDistance(iap2::tlvStr(p, n, iap2::RGU_DIST_MAN_STR), phone_dist_unit_, text))
+            phone_dist_text_ = text;
+    }
+
+    void formatManeuverDistance(int64_t m, std::string& text, int& unit) const {
+        if (has_dist_ && unit_system_ == kombi::USYS_IMPERIAL_FT && !phone_dist_text_.empty()) {
+            text = phone_dist_text_;
+            unit = phone_dist_unit_;
+            return;
+        }
+        kombi::formatDistance(m, unit_system_, text, unit);
+    }
+
     void onUpdate(const uint8_t* p, size_t n) {
         diag_.n_update++;
         uint32_t u;
@@ -569,11 +613,15 @@ private:
         if (iap2::tlvU(p, n, iap2::RGU_DIST_MAN_UNITS, u)) observeIap2Unit(u);
         bool got_dist = iap2::tlvU(p, n, iap2::RGU_DIST_MANEUVER, u);
         if (got_dist) { dist_m_ = (int64_t)u; has_dist_ = true; }
+        observePhoneDistance(p, n, got_dist);
         // CarPlay's first index stays active, including Start Route, until the phone advances it.
         iap2::Tlv list;
         if (iap2::tlvFind(p, n, iap2::RGU_MANEUVER_LIST, list) && list.len >= 2) {
             int next_idx = (int)iap2::rdBE16(list.data);
-            if (next_idx != cur_index_ && !got_dist) has_dist_ = false;
+            if (next_idx != cur_index_ && !got_dist) {
+                has_dist_ = false;
+                phone_dist_text_.clear();
+            }
             if (next_idx > cur_index_) markPassedManeuvers(next_idx);
             cur_index_ = next_idx;
         }
@@ -730,6 +778,8 @@ private:
     std::string destination_;
     int64_t dist_m_;
     bool has_dist_;
+    std::string phone_dist_text_;   // US text as shown on CarPlay, empty = format dist_m_ ourselves
+    int phone_dist_unit_;
     kombi::UnitSystem unit_system_;
     int  lane_index_;
     bool has_lane_index_;

@@ -13,7 +13,7 @@
 
 ### Navigation and diagnostics
 
-- **US and UK distances** follow CarPlay's miles, feet or yards. US distances below 1,000 ft round to the nearest 50 ft, or 10 ft below 100 ft.
+- **US and UK distances** follow CarPlay's miles, feet or yards. US distances show the same number and unit the navigation app sends to CarPlay. If the app sends no usable text, distances below 1,000 ft round to the nearest 50 ft, or 10 ft below 100 ft.
 - **Start On** stays visible until CarPlay advances to the next maneuver. Arrival shows the destination name or address when supplied.
 - **Waze** filters snow overlay artifacts when reading the turn banner.
 - **RAM logs** are capped at 640 KiB combined. The main and Waze logs each get 256 KiB and High-Guidance gets 128 KiB. Repeated messages are suppressed for five seconds.

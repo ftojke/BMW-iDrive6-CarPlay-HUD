@@ -58,6 +58,15 @@ for f in *.ppm index.csv; do
 done
 echo END`
 
+// The head unit has no rmdir, so check for leftovers before rm -r.
+const removeEmptyDir = `
+test -d "$dir" && test ! -L "$dir" || exit 1
+for f in "$dir"/* "$dir"/.*; do
+    case "$f" in */.|*/..) continue;; esac
+    if test -e "$f" || test -L "$f"; then exit 1; fi
+done
+rm -r "$dir"`
+
 var pendingName = regexp.MustCompile("^waze_rec[.]pending-[0-9a-f]{24}$")
 var captureName = regexp.MustCompile("^(index[.]csv|[0-9]{3}_[A-Za-z0-9_-]+[.]ppm)$")
 
@@ -141,7 +150,7 @@ func (e *engine) downloadWaze(dir string) error {
 		e.report(22+58*(i+1)/(len(lines)-1), fmt.Sprintf("Downloaded %d of %d capture files", i+1, len(lines)-1))
 	}
 	if len(paths) == 0 {
-		if _, err = e.text("rmdir " + dir); err != nil {
+		if _, err = e.text("dir=" + dir + "\n" + removeEmptyDir); err != nil {
 			return retry
 		}
 		e.report(100, "Recorder stopped. No captures found. No ZIP created.")
@@ -165,7 +174,7 @@ func (e *engine) downloadWaze(dir string) error {
 		return retry
 	}
 	// Never recursively delete the directory or touch unrecognized files.
-	if _, err = e.text("rm -f " + strings.Join(paths, " ") + " && rmdir " + dir); err != nil {
+	if _, err = e.text("rm -f " + strings.Join(paths, " ") + " || exit 1\ndir=" + dir + "\n" + removeEmptyDir); err != nil {
 		return fmt.Errorf("ZIP verified at %s. Head unit cleanup unconfirmed. Retry Stop & download ZIP.", path)
 	}
 	e.report(100, fmt.Sprintf("Recorder off. %d images saved. Review private details before sharing. Select Open folder.\n%s", images, path))

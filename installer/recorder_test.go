@@ -20,7 +20,8 @@ func (s *recorderShell) run(cmd string, _ []byte) ([]byte, error) {
 		return []byte("QNX hu-omap"), nil
 	}
 	cmd = strings.NewReplacer(app+"/VERSION", "./VERSION", recRoot, "./data", "/opt/aa-cp/cphud-waze", "./waze", "/dev/shmem/", "./logs/").Replace(cmd)
-	c := exec.Command("sh", "-c", cmd)
+	// The head unit does not ship rmdir.
+	c := exec.Command("sh", "-c", "rmdir() { return 127; }\n"+cmd)
 	c.Dir = s.root
 	out, err := c.Output()
 	if s.truncate && strings.HasPrefix(cmd, "cat ") && (strings.Contains(cmd, ".ppm") || strings.Contains(cmd, "rg.log")) {
@@ -97,6 +98,30 @@ func TestRecorderShell(t *testing.T) {
 	files, err := os.ReadDir(filepath.Join(s.root, "data"))
 	if err != nil || len(files) != 0 {
 		t.Fatal(files, err)
+	}
+}
+
+func TestRecorderKeepsUnrecognizedFiles(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("requires a POSIX shell")
+	}
+	for _, name := range []string{"notes.txt", ".hidden"} {
+		s := &recorderShell{root: t.TempDir()}
+		dir := filepath.Join(s.root, "data", "waze_rec")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		e := engine{hu: s, folder: t.TempDir(), report: func(int, string) {}, ask: func(string) bool { return true }}
+		if e.start("waze-stop") == nil {
+			t.Fatalf("removed directory containing %s", name)
+		}
+		kept, _ := filepath.Glob(filepath.Join(s.root, "data", "waze_rec.pending-*", name))
+		if len(kept) != 1 {
+			t.Fatalf("%s was deleted", name)
+		}
 	}
 }
 

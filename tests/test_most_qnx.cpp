@@ -124,6 +124,32 @@ static void testTexts() {
     g_textRedo = 0;
     g_6wb = true;
 }
+static void testCoverPriority() {
+    g_shown = true;
+    g_coverFrom = 0;
+    g_coverOff = false;
+    g_coverNewPic = false;
+    g_coverHadPic = false;
+    // Check Control / low-fuel alert lasting > 15 s (e.g. 25 s) still yields instead of locking out.
+    g_coverMs = 1000;
+    assert(coverStep(1100) && g_coverFrom == 1100 && !g_shown);
+    g_coverMs = 24000;
+    assert(coverStep(26000) && !g_coverOff);
+    // Continuous non-picture chatter past 60 s eventually lets CarPlay draw...
+    g_coverMs = 61000;
+    assert(!coverStep(62000) && g_coverOff);
+    // ...but a sudden graphic safety alert (pictureCall) breaks through immediately!
+    g_coverNewPic = true;
+    g_coverMs = 62500;
+    assert(coverStep(62600) && !g_coverOff && g_coverHadPic);
+    // Once the alert goes quiet for >= kCoverMs, cover state resets cleanly for future warnings.
+    assert(!coverStep(69000) && !g_coverOff && !g_coverFrom && !g_coverHadPic);
+    g_shown = true;
+    g_coverMs = 75000;
+    assert(coverStep(75200) && !g_coverOff);
+    assert(!coverStep(81000));
+    g_coverMs = 0;
+}
 int main() {
     static char client[1024];
     g_cli = client;
@@ -171,6 +197,7 @@ int main() {
     hidden = 0;
     drawClear();
     assert(!g_shown && hidden);
+    testCoverPriority();
     onDetached(0);
     assert(!g_registered);
     printf("RC4 MOST PASS polygons %u/%u texts %u/%u\n",polygons[0],polygons[2],texts[0],texts[2]);

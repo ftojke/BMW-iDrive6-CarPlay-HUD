@@ -233,6 +233,45 @@ static void testSyntheticIcons() {
         CHECK_EQ(classifySynthetic(c, &rb), DIR_ROUNDABOUT_CCW_UTURN);
         CHECK_EQ(rb, 4);
     }
+    // 11b2. Waze gradient roundabouts WITHOUT an interior exit digit (#12):
+    //       - half-grey left arc + bright right arc + top arrow -> DIR_ROUNDABOUT_CCW_STR
+    //       - half-grey bottom-right arc + bright top arc + left tangent vertical downward arrow -> DIR_ROUNDABOUT_CCW_UTURN
+    {
+        Canvas cs(84, 88);
+        for (int y = 0; y < 88; ++y) {
+            for (int x = 0; x < 84; ++x) {
+                float dx = (float)(x - 42), dy = (float)(y - 48);
+                float r = sqrtf(dx * dx + dy * dy);
+                if (r >= 11.0f && r <= 16.5f) {
+                    uint8_t v = (dx >= -2.0f) ? 248 : 58;
+                    cs.setPx(x, y, v, v, v);
+                }
+            }
+        }
+        cs.drawThickLine(42, 64, 42, 78, 2.6f, 248);
+        cs.drawThickLine(42, 32, 42, 19, 2.6f, 248);
+        cs.drawArrowHead(42, 11, 0.0f, 10.0f, 248);
+        int rb0 = -1;
+        CHECK_EQ(classifySynthetic(cs, &rb0), DIR_ROUNDABOUT_CCW_STR);
+        CHECK_EQ(rb0, 0);
+
+        Canvas cu(84, 88);
+        for (int y = 0; y < 88; ++y) {
+            for (int x = 0; x < 84; ++x) {
+                float dx = (float)(x - 46), dy = (float)(y - 34);
+                float r = sqrtf(dx * dx + dy * dy);
+                if (r >= 10.5f && r <= 16.0f) {
+                    uint8_t v = (dy <= 3.0f || dx <= -6.0f) ? 248 : 58;
+                    cu.setPx(x, y, v, v, v);
+                }
+            }
+        }
+        cu.drawThickLine(33, 34, 33, 56, 2.8f, 248);
+        cu.drawArrowHead(33, 65, 180.0f, 10.0f, 248);
+        int rbu = -1;
+        CHECK_EQ(classifySynthetic(cu, &rbu), DIR_ROUNDABOUT_CCW_UTURN);
+        CHECK_EQ(rbu, 0);
+    }
     // 11c. Frosted dark-glass split-screen roundabout (local_bg=74 vs card bg=60)
     {
         Canvas c(84, 88);

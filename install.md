@@ -1,46 +1,46 @@
-# Installation Guide | v0.9.1-beta
-
-## Download logs from an existing installation
-
-You can collect logs from an earlier version without updating it. After the test drive, park the vehicle. Keep the head unit on. Collect the logs before a restart.
-
-1. Connect ENET and run `BMW-CarPlay-HUD-Installer-v0.9.1-beta.exe`.
-2. Enter the head unit address, port and SSH password.
-3. Select **Download logs** and verify the SSH fingerprint.
-4. Select **Open folder** to find `CarPlay-HUD-Logs-*.zip`. Check the file count on the screen.
-5. Review the files for private information, including street names, before you share them. The installer does not send the ZIP to anyone.
-
-The ZIP includes available non-empty logs (`cphud.log`, `cphud_hg.log`, `cphud_waze.log`) and a report in `mount.txt`. The report includes only the mount entry for `/fs/sda0`. If QNX omits the flags, the mount line cannot confirm read-only mode. A mount report alone does not show navigation events.
+# Installation Guide | v0.9.2-beta
 
 ## Install or update
 
-The Windows installer includes its SSH client. After updating, use **Check version** to confirm `v0.9.1-beta`.
+The Windows installer includes its SSH client and automatically detects whether your vehicle uses a G-series **Ethernet KOMBI** or an F-series **MOST `HUDTerminal`**. After updating, use **Check version** to confirm `v0.9.2-beta`.
 
 The HUD automatically restarts each diagnostic log before the next entry would exceed its limit. The three default logs in RAM share a total budget of 640 KiB. After installation, routine log maintenance requires no manual reboot.
 
-> **Use at your own risk.** Tested only on a BMW G30 with `NBTevo_Y21432J`.
+> **Use at your own risk.** Always run **Test in RAM** while parked with the cluster awake before installing.
+
+## Download logs and route recordings
+
+You can collect logs from an existing installation without updating it. After the test drive, park the vehicle. Keep the head unit on. Collect the logs before a restart.
+
+1. Connect ENET and run `BMW-CarPlay-HUD-Installer-v0.9.2-beta.exe`.
+2. Enter the head unit address, port and SSH password.
+3. Select **Download logs** (or **Additional diagnostics** for Waze banner and Apple Maps / Google Maps route recordings) and verify the SSH fingerprint.
+4. Select **Open folder** to find `CarPlay-HUD-Logs-*.zip`, `Waze-Debug-*.zip`, or `Navigation-Debug-*.zip`. Check the file count on the screen.
+5. Review the files for private information, including street names and destinations, before you share them. The installer does not send the ZIP to anyone.
+
+The ZIP includes available non-empty logs (`cphud.log`, `cphud_hg.log`, `cphud_waze.log`) and a report in `mount.txt`. The report includes only the mount entry for `/fs/sda0`. If QNX omits the flags, the mount line cannot confirm read-only mode. A mount report alone does not show navigation events.
 
 ## Prerequisites
 
 1. **OBD2-to-ENET cable** connected to your laptop.
 2. **SSH access** already enabled on your NBT Evo head unit (`hu-omap`).
-   - If your head unit does not already have SSH open, tools like [Bavarian SSH Client](https://ssh.bavarian-aa.uk/) and [TurboCode Proxy](https://turbocode.shop/bmw-remote-enet-tool/) are commonly used to open temporary SSH access. **We have not tested those third-party tools and do not guarantee or support them - use them at your own risk.**
+   - If your head unit does not already have SSH open, tools like [Bavarian SSH Client](https://ssh.bavarian-aa.uk/) and [TurboCode Proxy](https://turbocode.shop/bmw-remote-enet-tool/) are commonly used to open temporary SSH access. **We have not tested those third-party tools and do not guarantee or support them - use them at your own risk.** Close other SSH tools before running the installer so the head unit does not reject parallel sessions.
 3. **Disconnect/disable CarPlay** on your iPhone before installing, updating, or uninstalling.
 
 ## Choose an Installation Method
 
 | Method | Best For | Extra Requirements |
 |---|---|---|
-| **[Windows installer](#windows-installer)** | Most Windows users (no USB, no manual commands) | Windows 10/11 x64 |
+| **[Windows installer](#windows-installer)** | Most Windows users (no USB, automatic Ethernet/MOST detection) | Windows 10/11 x64 |
 | **[Manual installation](#manual-installation)** | macOS / Linux / advanced users | FAT32/exFAT USB drive + SSH client |
 
 ---
 
 ## Windows installer
 
-1. Extract `BMW-CarPlay-HUD-Installer-v0.9.1-beta.zip` and run the EXE. Park the car and keep power stable.
-2. Connect ENET, enter the address, port and SSH password, and select **Check version**. Verify the SSH fingerprint before continuing. The masked password stays in the window until cleared, the endpoint changes or the app closes.
-3. Select **Test in RAM** to verify temporary transfers, loader tests and read-only status without installation.
+1. Extract `BMW-CarPlay-HUD-Installer-v0.9.2-beta.zip` and run the EXE (or download `BMW-CarPlay-HUD-Installer-v0.9.2-beta.exe` directly and run it). Park the car, keep power stable and keep the instrument cluster awake.
+2. Connect ENET, enter the address, port and SSH password (default password for BMW iDrive NBT Evo is `ts&SK412`), and select **Check version**. Verify the SSH fingerprint before continuing. The masked password stays in the window until cleared, the endpoint changes or the app closes.
+3. Select **Test in RAM** to verify cluster detection (`Ethernet KOMBI` or `MOST HUDTerminal`), temporary transfers, loader tests and read-only status without installation.
 4. Disconnect CarPlay before selecting **Install / Update** or **Uninstall**. Keep it disconnected throughout the operation. The EXE refuses to enable writes if the CarPlay Wi-Fi process is active or the check fails. Review the confirmation and wait for the final read-only and file checks before restarting the head unit.
 5. Use **Open folder** for activity logs and backups. Keep backups private. See [the installer guide](installer/README.md) for details.
 
@@ -48,11 +48,12 @@ The HUD automatically restarts each diagnostic log before the next entry would e
 
 ### Step 1: Prepare the USB Drive
 
-Extract **`BMW-CarPlay-HUD-USB-v0.9.1-beta.zip`** and copy all six files below to the root of a FAT32 or exFAT USB drive. Keep the files from the same release together. If using the source repository, copy the two scripts from `hook/`, the three binaries from `build/` and `VERSION` from the repository root.
+Extract **`BMW-CarPlay-HUD-USB-v0.9.2-beta.zip`** and copy the files below to the root of a FAT32 or exFAT USB drive. Keep the files from the same release together. If using the source repository, copy the two scripts from `hook/`, the four binaries from `build/` and `VERSION` from the repository root.
 
 - `libnbt_carplay_hud_real.so`
 - `cphud-waze`
-- `cphud-hg`
+- `cphud-hg` *(G-series Ethernet KOMBI)*
+- `cphud-most` *(F-series MOST cluster/HUD)*
 - `mm-ipod-wrapper.sh`
 - `iap2_ident.cfgfrag`
 - `VERSION`
@@ -74,26 +75,27 @@ ssh root@169.254.199.119 -o HostKeyAlgorithms=+ssh-dss -m hmac-sha1
 # (If you land on hu-jacinto, switch to hu-omap first: on -f /net/hu-omap/ /bin/sh)
 ```
 
-Find your USB drive name in `/mnt/` and run the install commands:
+Find your USB drive name in `/mnt/` and run the install commands (set `SIDECAR=cphud-hg` for G-series Ethernet clusters, or `SIDECAR=cphud-most` for F-series MOST cars):
 
 ```sh
 ls -l /mnt/
 # Replace umassXXXXX below with your actual USB folder name from ls -l /mnt/
 USB=/mnt/umassXXXXX
+SIDECAR=cphud-hg   # use cphud-most on F-series MOST cars
 
 (
 set -e
-for f in libnbt_carplay_hud_real.so cphud-waze cphud-hg mm-ipod-wrapper.sh iap2_ident.cfgfrag VERSION; do
+for f in libnbt_carplay_hud_real.so cphud-waze "$SIDECAR" mm-ipod-wrapper.sh iap2_ident.cfgfrag VERSION; do
     test -s "$USB/$f" || exit 1
 done
-test "$(cat "$USB/VERSION")" = v0.9.1-beta || exit 1
+test "$(cat "$USB/VERSION")" = v0.9.2-beta || exit 1
 trap 'mount -ur /fs/sda0 || echo "READ-ONLY NOT VERIFIED"' 0
 trap 'exit 1' 1 2 15
 mount -uw /fs/sda0
 mkdir -p /fs/sda0/opt/aa-cp
 cp "$USB/libnbt_carplay_hud_real.so" /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so
 cp "$USB/cphud-waze"                 /fs/sda0/opt/aa-cp/cphud-waze
-cp "$USB/cphud-hg"                   /fs/sda0/opt/aa-cp/cphud-hg
+cp "$USB/$SIDECAR"                   /fs/sda0/opt/aa-cp/cphud-hg
 cp "$USB/mm-ipod-wrapper.sh"         /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
 chmod 755 /fs/sda0/opt/aa-cp/libnbt_carplay_hud.so /fs/sda0/opt/aa-cp/cphud-waze /fs/sda0/opt/aa-cp/cphud-hg /fs/sda0/opt/aa-cp/mm-ipod-wrapper.sh
 

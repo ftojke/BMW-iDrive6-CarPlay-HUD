@@ -721,6 +721,117 @@ inline int exitNumToRoundaboutDir(int exit_num) {
     return kombi::DIR_ROUNDABOUT_CCW;
 }
 
+// Resolve a roundabout's exit direction from the bright active stroke (`in_main`) around a ring
+// hole centered at (hcx, hcy) with radius `hole_r`. Handles both centered and tangent downward
+// U-turn arrowheads as well as outward-pointing exit tips when Waze omits an interior exit digit.
+inline bool resolveRoundaboutStrokeExit(const std::vector<uint8_t>& in_main,
+                                        const std::vector<int>& main_cc,
+                                        int rw, int x0, int y0, int x1, int y1,
+                                        float hcx, float hcy, float hole_r,
+                                        int rb_exit, int& out_dir, float& out_angle) {
+    float outer_thresh = hole_r + 7.5f;
+
+    // 1. Find the exit arrow tip sticking furthest out from ring center (excluding narrow bottom entry stem).
+    std::vector<int> far_pts;
+    float max_r = 0.0f;
+    float max_r_dy = 0.0f;
+    for (size_t i = 0; i < main_cc.size(); ++i) {
+        int px = main_cc[i] % rw, py = main_cc[i] / rw;
+        float dx = (float)px - hcx;
+        float dy = (float)py - hcy;
+        float r = sqrtf(dx * dx + dy * dy);
+        if (r > outer_thresh) {
+            float deg = atan2f(dx, -dy) * 57.29578f;
+            bool is_bot_stem = (fabsf(deg) > 162.0f);
+            if (is_bot_stem) {
+                int row_min = rw, row_max = 0;
+                int check_y = py - 4;
+                if (check_y < y0) check_y = y0;
+                for (int xx = px - 14; xx <= px + 14; ++xx) {
+                    if (xx >= 0 && xx < rw && in_main[check_y * rw + xx]) {
+                        if (xx < row_min) row_min = xx;
+                        if (xx > row_max) row_max = xx;
+                    }
+                }
+                if (row_max - row_min + 1 < 13) continue; // narrow entry stem -> ignore
+            }
+            far_pts.push_back(main_cc[i]);
+            if (r > max_r) { max_r = r; max_r_dy = dy; }
+        }
+    }
+
+    // 2. When no exit tip protrudes in the upper/side half, check for a vertical downward-pointing
+    //    U-turn arrowhead below the ring (either overlapping the entry stem or dropping tangent to
+    //    the left/right side of the ring, e.g. Waze U-turn without exit digit).
+    if ((rb_exit == 0 || rb_exit >= 4) && (far_pts.empty() || max_r <= outer_thresh + 3.0f || max_r_dy > 4.0f)) {
+        float max_uturn_dx = hole_r + 12.5f;
+        if (0.32f * ((float)y1 - hcy) > max_uturn_dx) max_uturn_dx = 0.32f * ((float)y1 - hcy);
+        for (int y = y1; y >= y0 + 7 && (float)y > hcy + outer_thresh + 7.0f; --y) {
+            for (int x = x0; x <= x1; ++x) {
+                bool centered = fabsf((float)x - hcx) <= 0.32f * ((float)y - hcy);
+                if ((!centered && fabsf((float)x - hcx) > max_uturn_dx) ||
+                    !in_main[y * rw + x] || (y < y1 && in_main[(y + 1) * rw + x])) continue;
+                int width[15] = {0}, l_arr[15] = {0}, r_arr[15] = {0};
+                int max_k = -1;
+                for (int k = 0; k <= 14 && y - k >= y0; ++k) {
+                    const uint8_t* row = &in_main[(y - k) * rw];
+                    if (!row[x]) break;
+                    int l = x, r = x;
+                    while (l > x0 && row[l - 1]) --l;
+                    while (r < x1 && row[r + 1]) ++r;
+                    width[k] = r - l + 1;
+                    l_arr[k] = l;
+                    r_arr[k] = r;
+                    max_k = k;
+                }
+                if (max_k < 7 || width[0] > (centered ? 3 : 4) || width[2] < 3) continue;
+                // Original compact centered check (pk=4, sk=7)
+                if (centered && (x - l_arr[4] >= 3 && r_arr[4] - x >= 3) &&
+                    width[4] >= width[2] + 2 && width[7] >= 2 && width[4] >= width[7] + 2) {
+                    out_angle = 180.0f;
+                    out_dir = kombi::DIR_ROUNDABOUT_CCW_UTURN;
+                    return true;
+                }
+                // Full-scale tangent vertical downward arrowhead (pk in 5..10, vertical shaft above)
+                for (int pk = 5; pk <= 10 && pk + 2 <= max_k; ++pk) {
+                    if (x - l_arr[pk] < 5 || r_arr[pk] - x < 5 || width[pk] < width[2] + 4) continue;
+                    for (int sk = pk + 2; sk <= pk + 5 && sk <= max_k; ++sk) {
+                        float mid_sk = 0.5f * (float)(l_arr[sk] + r_arr[sk]);
+                        if (width[sk] >= 3 && width[pk] >= width[sk] + 5 &&
+                            fabsf(mid_sk - (float)x) <= 2.5f) {
+                            out_angle = 180.0f;
+                            out_dir = kombi::DIR_ROUNDABOUT_CCW_UTURN;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!far_pts.empty() && max_r > outer_thresh + 3.0f) {
+        double tx = 0.0, ty = 0.0;
+        int tcnt = 0;
+        for (size_t i = 0; i < far_pts.size(); ++i) {
+            int px = far_pts[i] % rw, py = far_pts[i] / rw;
+            float dx = (float)px - hcx;
+            float dy = (float)py - hcy;
+            float r = sqrtf(dx * dx + dy * dy);
+            if (r >= max_r - 4.0f) {
+                tx += px; ty += py; ++tcnt;
+            }
+        }
+        if (tcnt > 0) {
+            float deg = atan2f((float)(tx / tcnt) - hcx,
+                               -((float)(ty / tcnt) - hcy)) * 57.29578f;
+            out_angle = deg;
+            out_dir = angleToRoundaboutDir(deg);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Classify the Waze turn icon using pure geometry + topology (geodesic BFS + hole topology).
 inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
                          bool dark_bg, int bg,
@@ -1082,94 +1193,19 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
             }
         }
 
-        // Find the exit arrow tip sticking furthest out from ring center (excluding bottom entry stem)
         float hole_r = sqrtf((float)max_hole_px / 3.1415926f);
-        float outer_thresh = hole_r + 7.5f;
-
-        // Collect main_cc pixels strictly outside ring radius, excluding narrow bottom entry stem
-        std::vector<int> far_pts;
-        float max_r = 0.0f;
-        for (size_t i = 0; i < main_cc.size(); ++i) {
-            int px = main_cc[i] % rw, py = main_cc[i] / rw;
-            float dx = (float)px - max_hole_cx;
-            float dy = (float)py - max_hole_cy;
-            float r = sqrtf(dx * dx + dy * dy);
-            if (r > outer_thresh) {
-                // Exclude narrow straight-down bottom stem (within +/-16 deg of straight down)
-                float deg = atan2f(dx, -dy) * 57.29578f;
-                bool is_bot_stem = (fabsf(deg) > 162.0f);
-                if (is_bot_stem) {
-                    // Check if bottom projection has arrowhead flare (> 13px wide) -> U-turn exit, else entry stem!
-                    int row_min = rw, row_max = 0;
-                    int check_y = py - 4;
-                    if (check_y < y0) check_y = y0;
-                    for (int xx = px - 14; xx <= px + 14; ++xx) {
-                        if (xx >= 0 && xx < rw && in_main[check_y * rw + xx]) {
-                            if (xx < row_min) row_min = xx;
-                            if (xx > row_max) row_max = xx;
-                        }
-                    }
-                    if (row_max - row_min + 1 < 13) continue; // narrow entry stem -> ignore
-                }
-                far_pts.push_back(main_cc[i]);
-                if (r > max_r) max_r = r;
-            }
+        if (resolveRoundaboutStrokeExit(in_main, main_cc, rw, x0, y0, x1, y1,
+                                        max_hole_cx, max_hole_cy, hole_r,
+                                        out_rb_exit, out_dir, out_angle)) {
+            return true;
         }
-
-        if (!far_pts.empty() && max_r > outer_thresh + 3.0f) {
-            double tx = 0.0, ty = 0.0;
-            int tcnt = 0;
-            for (size_t i = 0; i < far_pts.size(); ++i) {
-                int px = far_pts[i] % rw, py = far_pts[i] / rw;
-                float dx = (float)px - max_hole_cx;
-                float dy = (float)py - max_hole_cy;
-                float r = sqrtf(dx * dx + dy * dy);
-                if (r >= max_r - 4.0f) {
-                    tx += px; ty += py; ++tcnt;
-                }
-            }
-            if (tcnt > 0) {
-                float deg = atan2f((float)(tx / tcnt) - max_hole_cx,
-                                   -((float)(ty / tcnt) - max_hole_cy)) * 57.29578f;
-                out_angle = deg;
-                out_dir = angleToRoundaboutDir(deg);
-                return true;
-            }
-        }
-        // A compact downward arrow can overlap the entry stem and never reach
-        // the 13 px flare above. Require a pointed, widening tip AND shoulders
-        // wider than the shaft. A plain round-ended entry is not a U-turn.
-        if (out_rb_exit == 0 || out_rb_exit >= 4) {
-            for (int y = y1; y >= y0 + 7 && y > max_hole_cy + outer_thresh + 7; --y) {
-                for (int x = x0; x <= x1; ++x) {
-                    if (fabsf(x - max_hole_cx) > 0.32f * (y - max_hole_cy) ||
-                        !in_main[y * rw + x] || (y < y1 && in_main[(y+1) * rw + x])) continue;
-                    int width[8] = {0};
-                    for (int k = 0; k <= 7; ++k) {
-                        const uint8_t* row = &in_main[(y-k)*rw];
-                        if (!row[x]) break;
-                        int l = x, r = x;
-                        while (l > x0 && row[l-1]) --l;
-                        while (r < x1 && row[r+1]) ++r;
-                        width[k] = r-l+1;
-                        if (k == 4 && (x-l < 3 || r-x < 3)) break;
-                    }
-                    if (width[0] <= 3 && width[2] >= 3 && width[4] >= width[2]+2 &&
-                        width[7] >= 2 && width[4] >= width[7]+2) {
-                        out_angle = 180.0f;
-                        out_dir = kombi::DIR_ROUNDABOUT_CCW_UTURN;
-                        return true;
-                    }
-                }
-            }
-        }
-        out_dir = kombi::DIR_ROUNDABOUT_CCW;
+        out_dir = (out_rb_exit > 0) ? exitNumToRoundaboutDir(out_rb_exit) : kombi::DIR_ROUNDABOUT_CCW;
         return true;
     }
 
     // Gradient/dimmed roundabout ring fallback (Waze CarPlay draws roundabouts as a smooth
-    // white-to-grey gradient circle with the exit number centered inside, so bright-only
-    // thresholding breaks the ring into disconnected arcs). Uses normalized ring_mask (v > 0.11)
+    // white-to-grey gradient circle with or without an exit number centered inside, so bright-only
+    // thresholding breaks the ring into an open arc). Uses normalized ring_mask (v > 0.11)
     // relative to local_bg so it works equally on solid black and frosted CarPlay split-screen glass.
     if (max_hole_px < 85) {
         // Largest 4-connected component in ring_mask
@@ -1216,7 +1252,8 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
             }
             int rbw = rx_1 - rx_0 + 1, rbh = ry_1 - ry_0 + 1;
             float rasp = (float)rbw / (float)(rbh > 0 ? rbh : 1);
-            if (rbw >= 26 && rbh >= 26 && rasp >= 0.65f && rasp <= 1.55f) {
+            // Outer bbox can be taller when both bottom entry stem and top straight-exit arrow protrude.
+            if (rbw >= 26 && rbh >= 26 && rasp >= 0.42f && rasp <= 1.85f) {
                 int rpw = rbw + 2, rph = rbh + 2;
                 std::vector<uint8_t> rbvis((size_t)(rpw * rph), 0);
                 q.clear();
@@ -1257,8 +1294,13 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
                         }
                     }
                 }
-                if (interior_px >= 180) {
-                    // OCR the isolated bright exit digit inside the ring interior
+                int ihw = (ihx1 >= ihx0) ? (ihx1 - ihx0 + 1) : 0;
+                int ihh = (ihy1 >= ihy0) ? (ihy1 - ihy0 + 1) : 0;
+                float ihasp = (float)ihw / (float)(ihh > 0 ? ihh : 1);
+                if (interior_px >= 160 && ihw >= 13 && ihh >= 13 &&
+                    ihasp >= 0.68f && ihasp <= 1.45f &&
+                    (float)interior_px >= 0.50f * (float)(ihw * ihh)) {
+                    // OCR the isolated bright exit digit inside the ring interior (if present)
                     for (size_t i = 0; i < comps.size(); ++i) {
                         if (comps[i].size() < 12) continue;
                         int dx0 = rw, dx1 = 0, dy0 = rh, dy1 = 0;
@@ -1280,7 +1322,19 @@ inline bool classifyIcon(const FrameView& f, int rx0, int ry0, int rw, int rh,
                             }
                         }
                     }
-                    out_dir = exitNumToRoundaboutDir(out_rb_exit);
+                    if (out_rb_exit > 0) {
+                        out_dir = exitNumToRoundaboutDir(out_rb_exit);
+                        return true;
+                    }
+                    float ghcx = 0.5f * (float)(ihx0 + ihx1);
+                    float ghcy = 0.5f * (float)(ihy0 + ihy1);
+                    float ghole_r = sqrtf((float)interior_px / 3.1415926f);
+                    if (resolveRoundaboutStrokeExit(in_main, main_cc, rw, x0, y0, x1, y1,
+                                                    ghcx, ghcy, ghole_r,
+                                                    0, out_dir, out_angle)) {
+                        return true;
+                    }
+                    out_dir = kombi::DIR_ROUNDABOUT_CCW;
                     return true;
                 }
             }
@@ -1802,15 +1856,25 @@ inline bool tryReadCard(const FrameView& f, int layout, int cx, int cy, int cw, 
         return false;
     }
 
-    // 3. OCR street line 1 (and optional wrapped line 2 on taller full-screen banners)
+    // 3. OCR street line 1 (and optional wrapped line 2 on taller full-screen banners).
+    //    If a full-screen card is actively sliding off the left edge (`srx` clamped against `cx`),
+    //    skip street OCR when bright glyph ink is sliced directly on the left clip column.
     int srx = content_left;
-    // With lanes visible the first street line can move up by eight pixels.
     int sry = cy + scaleY(layout == 0 ? 96 : 104, f.height);
     int srw = (cx + cw - scaleX(16, f.width)) - srx;
     int srh = scaleY(layout == 0 ? 52 : 44, f.height);
     float str_sc = 0.0f;
     std::string road;
-    if (srw > scaleX(60, f.width)) {
+    bool left_clipped = false;
+    if (layout == 0 && srx <= cx + scaleX(6, f.width)) {
+        int edge_ink = 0;
+        for (int yy = sry + 2; yy < sry + srh - 2 && yy < f.height; ++yy) {
+            int s0 = 0, s1 = 0;
+            if (pixelLumaSat(f, srx, yy, s0) > 120 || pixelLumaSat(f, srx + 1, yy, s1) > 120) ++edge_ink;
+        }
+        if (edge_ink >= 3) left_clipped = true;
+    }
+    if (!left_clipped && srw > scaleX(60, f.width)) {
         road = ocrLine(f, srx, sry, srw, srh, dark_bg, bg,
                        kStreetTemplates, kStreetCount, true, str_sc, snow);
         if (str_sc < 0.58f) {

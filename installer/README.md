@@ -1,6 +1,6 @@
 # CarPlay HUD for BMW NBT Evo | Windows x64
 
-This is a local test build for v0.9.1-beta. The single EXE includes the Go SSH client, the HUD software and a small QNX filesystem status reader. No PuTTY, external scripts, .NET runtime or Windows administrator access are needed to use the installer. SSH must already work on the head unit.
+This is the standalone Windows x64 installer for v0.9.2-beta. The single EXE includes the Go SSH client, the HUD software (Ethernet KOMBI and experimental MOST modules) and a small QNX filesystem status reader. No PuTTY, external scripts, .NET runtime or Windows administrator access are needed to use the installer. SSH must already work on the head unit.
 
 ## First vehicle test
 

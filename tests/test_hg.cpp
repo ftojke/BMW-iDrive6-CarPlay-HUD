@@ -485,6 +485,32 @@ static void test_renderer_backing_and_bar_monotonicity() {
     CHECK(inset[(40 * 277 + 111) * 4 + 2] > 200);
     rp.has_exit_angle = false;
 
+    // 180-deg roundabout U-turn drops exit shaft straight vertically down beside the entry stem.
+    {
+        cp::hg::RenderParams up;
+        up.direction = cp::kombi::DIR_ROUNDABOUT_CCW_UTURN;
+        up.roundabout_exit = 4;
+        up.bar_ratio = 0.5f;
+        cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, up);
+        // Right entry stem (~x=122) and left vertical exit shaft (~x=100) both bright at y=118, dark gap at x=111
+        CHECK(inset[(118 * 277 + 122) * 4 + 2] > 200);
+        CHECK(inset[(118 * 277 + 100) * 4 + 2] > 200);
+        CHECK(inset[(118 * 277 + 111) * 4 + 2] < 80);
+    }
+
+    // Arrival renders a checkered finish flag (alternating bright white and dark cells).
+    {
+        cp::hg::RenderParams dp;
+        dp.direction = cp::kombi::DIR_DESTINATION;
+        dp.arrival = true;
+        dp.bar_ratio = 0.2f;
+        cp::hg::renderInsetBgra(&inset[0], 277, 160, 277 * 4, dp);
+        // Cell (0,0) around (96, 50) is bright white; adjacent cell (0,1) around (110, 50) is dark
+        CHECK(inset[(50 * 277 + 96) * 4 + 2] > 220);
+        CHECK(inset[(50 * 277 + 110) * 4 + 2] < 90);
+        CHECK(inset[(50 * 277 + 125) * 4 + 2] > 220);
+    }
+
     // All maneuver families draw crisp non-empty shapes
     const int dirs[] = {
         cp::kombi::DIR_STRAIGHT, cp::kombi::DIR_LEFT, cp::kombi::DIR_RIGHT,

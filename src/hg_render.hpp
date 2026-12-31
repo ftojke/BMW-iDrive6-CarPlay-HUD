@@ -539,12 +539,13 @@ inline void drawRoundabout(Canvas& c, const RenderParams& p) {
     float exit_deg = roundaboutExitAngleDeg(p, cw);
     while (exit_deg > 180.0f)  exit_deg -= 360.0f;
     while (exit_deg < -180.0f) exit_deg += 360.0f;
-    // Separate entry & exit stems cleanly on full roundabout U-turns (> 150 deg)
+    // Separate entry & exit stems cleanly on full roundabout U-turns (> 150 deg),
+    // dropping the exit shaft straight vertically down parallel to the entry stem.
     bool is_uturn_rb = (fabsf(exit_deg) > 150.0f);
     if (is_uturn_rb) {
-        exit_deg = cw ? 156.0f : -156.0f;
+        exit_deg = cw ? 154.0f : -154.0f;
     }
-    float entry_deg_scr = is_uturn_rb ? (cw ? 104.0f : 76.0f) : 90.0f;
+    float entry_deg_scr = is_uturn_rb ? (cw ? 116.0f : 64.0f) : 90.0f;
 
     // Screen angle: 12 o'clock (up) is -90 deg; +exit_deg rotates clockwise (right = 0 deg, down = +90 deg)
     float exit_scr  = (-90.0f + exit_deg) * (kPi / 180.0f);
@@ -581,13 +582,23 @@ inline void drawRoundabout(Canvas& c, const RenderParams& p) {
     float ux = cosf(exit_scr), uy = sinf(exit_scr);
     float sx0 = cx + R * ux, sy0 = cy + R * uy;
     float sx1 = sx0 + c.S(17.0f) * ux, sy1 = sy0 + c.S(17.0f) * uy;
+    float head_ux = ux, head_uy = uy;
+    float head_len = c.S(19.0f), head_wing = c.S(14.5f);
+    if (is_uturn_rb) {
+        sx1 = sx0;
+        sy1 = c.Y(129.0f);
+        head_ux = 0.0f;
+        head_uy = 1.0f;
+        head_len = c.S(20.0f);
+        head_wing = c.S(13.5f);
+    }
     ba.has_arm = true;
     ba.arm.ax = sx0; ba.arm.ay = sy0;
     ba.arm.bx = sx1; ba.arm.by = sy1;
-    ba.arm.hw = hw * 0.92f; ba.arm.round_cap = false;
+    ba.arm.hw = hw * 0.92f; ba.arm.round_cap = is_uturn_rb;
 
     ba.has_head = true;
-    ba.head = makeArrowHead(sx1, sy1, ux, uy, c.S(19.0f), c.S(14.5f));
+    ba.head = makeArrowHead(sx1, sy1, head_ux, head_uy, head_len, head_wing);
 
     c.paintSdf(18, 4, 212, 155, ba, 255, 255, 255, 1.0f, true);
 
@@ -602,16 +613,57 @@ inline void drawRoundabout(Canvas& c, const RenderParams& p) {
     }
 }
 
-inline void drawDestination(Canvas& c) {
-    const float cx = c.X(111.0f);
-    SegSdf stem = { cx, c.Y(148.0f), cx, c.Y(82.0f), c.S(6.0f), true };
-    c.paintSdf(95, 76, 127, 154, stem, 255, 255, 255, 1.0f, true);
+struct BoxSdf {
+    float cx, cy, hx, hy, r;
+    float operator()(float px, float py) const {
+        return sdRoundBox(px, py, cx, cy, hx, hy, r);
+    }
+};
 
-    // Glowing BMW arrival target ring + amber bullseye core
-    RingSdf outer = { cx, c.Y(54.0f), c.S(23.0f), c.S(4.5f) };
-    DiscSdf inner = { cx, c.Y(54.0f), c.S(10.0f) };
-    c.paintSdf(75, 20, 147, 88, outer, 255, 255, 255, 1.0f, true);
-    c.paintSdf(92, 36, 130, 72, inner, 255, 168, 56, 1.0f, false);
+struct BoxOutlineSdf {
+    float cx, cy, hx, hy, r, hw;
+    float operator()(float px, float py) const {
+        return fabsf(sdRoundBox(px, py, cx, cy, hx, hy, r)) - hw;
+    }
+};
+
+inline void drawDestination(Canvas& c) {
+    // Checkered finish flag on a left vertical flagpole (distinct from roundabouts on HUD & cluster).
+    const float pole_gx = 78.0f;
+    SegSdf pole = { c.X(pole_gx), c.Y(146.0f), c.X(pole_gx), c.Y(32.0f), c.S(3.8f), true };
+    DiscSdf finial = { c.X(pole_gx), c.Y(27.0f), c.S(4.8f) };
+
+    const float fx0 = 83.0f, fy0 = 34.0f;
+    const float cell = 18.0f;
+    const int cols = 4, rows = 3;
+    const float fw = cell * cols, fh = cell * rows;
+    const float fcx = c.X(fx0 + fw * 0.5f), fcy = c.Y(fy0 + fh * 0.5f);
+    const float fhx = c.S(fw * 0.5f), fhy = c.S(fh * 0.5f);
+
+    // Opaque dark backing so perspective curb lines behind the flag do not bleed through dark cells
+    BoxSdf bgBox = { fcx, fcy, fhx, fhy, c.S(2.0f) };
+    c.paintSdf(fx0 - 3, fy0 - 3, fx0 + fw + 3, fy0 + fh + 3, bgBox, 6, 12, 20, 0.92f, false);
+
+    // 3x4 alternating bright white & muted slate checker cells
+    for (int r = 0; r < rows; ++r) {
+        for (int col = 0; col < cols; ++col) {
+            float gx = fx0 + ((float)col + 0.5f) * cell;
+            float gy = fy0 + ((float)r + 0.5f) * cell;
+            BoxSdf cellBox = { c.X(gx), c.Y(gy), c.S(cell * 0.5f - 0.3f), c.S(cell * 0.5f - 0.3f), c.S(0.6f) };
+            if (((r + col) & 1) == 0) {
+                c.paintSdf(gx - 11, gy - 11, gx + 11, gy + 11, cellBox, 255, 255, 255, 1.0f, false);
+            } else {
+                c.paintSdf(gx - 11, gy - 11, gx + 11, gy + 11, cellBox, 38, 56, 74, 0.55f, false);
+            }
+        }
+    }
+
+    // Crisp outer border around the flag so outer dark cells stay sharp on transparent HUD glass
+    BoxOutlineSdf border = { fcx, fcy, fhx, fhy, c.S(2.0f), c.S(1.25f) };
+    c.paintSdf(fx0 - 5, fy0 - 5, fx0 + fw + 5, fy0 + fh + 5, border, 255, 255, 255, 0.95f, true);
+
+    c.paintSdf(pole_gx - 10, 26, pole_gx + 10, 152, pole, 255, 255, 255, 1.0f, true);
+    c.paintSdf(pole_gx - 10, 18, pole_gx + 10, 36, finial, 255, 176, 64, 1.0f, false);
 }
 
 inline void drawManeuver(Canvas& c, const RenderParams& p) {

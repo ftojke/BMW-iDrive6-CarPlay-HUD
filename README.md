@@ -1,69 +1,71 @@
 # BMW iDrive 6 | CarPlay navigation on the HUD and instrument cluster
 
-**v0.9.1-beta** for BMW NBT Evo ID6. See turns, distances and street names on the head-up display or digital instrument cluster while using Apple Maps, Google Maps, Yandex Navi or Waze.
+**v0.9.2-beta** for BMW NBT Evo (iDrive 5 / iDrive 6). See turns, lane guidance, distances and street names on the head-up display or digital instrument cluster while using Apple Maps, Google Maps, Yandex Navi or Waze.
 
-## What's new in v0.9.1-beta
+## What's new in v0.9.2-beta
 
-### Standalone Windows installer
+### Experimental F-series MOST support and automatic cluster detection
 
-- Run one EXE to check compatibility, test the package in RAM, install, update, uninstall or download diagnostic logs.
-- Enter your SSH password once per session. Changing the IP address or port clears the masked password. The installer never saves it to disk.
-- Installation, updates and removal stop if CarPlay is active or the installer cannot verify its state. The check runs again just before enabling writes.
-- The installer saves a local backup, verifies staged files and attempts to roll back incomplete changes. It checks that the filesystem is read-only again before reporting success.
+- **Automatic cluster detection:** **Test in RAM** and **Install / Update** in the Windows installer automatically detect **Ethernet KOMBI** (G-series) vs **MOST `HUDTerminal`** (F-series with NBT Evo ID5/ID6) and deploy the matching sidecar (`cphud-hg` or `cphud-most`).
+- **F-series HUD and 6WB support:** Supports simultaneous **6WB digital cluster + windshield HUD** (`82/00` and `82/02`) as well as **6WA + HUD** on F-series cars.
+- **Diacritics and Check Control priority:** Automatically sends road names with non-Latin-15 diacritics (such as Polish, Central/Eastern European and Cyrillic letters) in UTF-16 and yields priority whenever BMW Check Control or safety alerts draw on the cluster or HUD.
 
-### Navigation and diagnostics
+### Combined lane guidance and High-Guidance upgrades
 
-- **US and UK distances** follow CarPlay's miles, feet or yards. US distances show the same number and unit the navigation app sends to CarPlay. If the app sends no usable text, distances below 1,000 ft round to the nearest 50 ft, or 10 ft below 100 ft.
-- **Start On** stays visible until CarPlay advances to the next maneuver. Arrival shows the destination name or address when supplied.
-- **Waze** filters snow overlay artifacts when reading the turn banner.
-- **RAM logs** are capped at 640 KiB combined. The main and Waze logs each get 256 KiB and High-Guidance gets 128 KiB. Repeated messages are suppressed for five seconds.
+- **Native and combined lane arrows:** Single-direction lanes use BMW's native lane arrows in both compact and High-Guidance views. When a lane allows multiple directions, High-Guidance renders the recommended branch in bright white and other permitted branches in grey.
+- **Extended lane coverage:** Supports full-screen **Waze lane guidance** and honors Apple Maps lane requests up to 1,200 m before a maneuver.
+- **Refined High-Guidance graphics:** Compact, factory-proportioned High-Guidance view with an upward-draining amber countdown bar, straight-down 180-degree roundabout U-turn exits and a checkered **finish flag** on arrival.
+
+### Distance accuracy, CarPlay instructions and diagnostics
+
+- **Exact US and UK distances:** US (`mi` / `ft`) displays the exact distance number and unit sent by Apple Maps and Google Maps to CarPlay. UK (`mi` / `yd`) switches to yards at ~330 yd and counts down in 10 yd steps to `0 yd`.
+- **Richer Apple Maps instructions:** Preserves `Start on`, `Merge onto`, motorway identifiers (such as `A64` and `M62`), and maneuver descriptions when turning into unnamed roads or parking lots. Hides next-turn road names beyond ~1 mile and keeps active routes alive across 60-second traffic-light pauses.
+- **Waze roundabout recognition:** Detects Waze roundabouts both with and without interior exit numbers and filters horizontal slide-transition text clipping.
+- **Built-in route recorders:** Adds **Additional diagnostics** in the Windows installer with one-click **Waze banner** and **Apple Maps / Google Maps** recorders.
 
 ## Downloads
 
-| Install v0.9.1-beta | Download | What you need |
+| Install v0.9.2-beta | Download | What you need |
 | --- | --- | --- |
-| **1. Windows installer** | [Standalone EXE](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.exe) / [ZIP with guide](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.zip) | Windows 10/11 x64 and ENET. SSH is built in. No PuTTY or USB drive needed. |
-| **2. Manual installation** | [USB files ZIP](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-USB-v0.9.1-beta.zip) | Copy the extracted files to a USB drive, then run the [SSH instructions](install.md#manual-installation). |
+| **1. Windows installer** | [Standalone EXE](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.2-beta/BMW-CarPlay-HUD-Installer-v0.9.2-beta.exe) / [ZIP with guide](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.2-beta/BMW-CarPlay-HUD-Installer-v0.9.2-beta.zip) | Windows 10/11 x64 and ENET. SSH is built in (default password is `ts&SK412`). No PuTTY or USB drive needed. |
+| **2. Manual installation** | [USB files ZIP](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.2-beta/BMW-CarPlay-HUD-USB-v0.9.2-beta.zip) | Copy the extracted files to a USB drive, then run the [SSH instructions](install.md#manual-installation). |
 
-**Previous version** | [Download v0.9.0-beta Windows installer](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.0-beta/BMW-CarPlay-HUD-Installer.zip) | [Old release and source code](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/tag/v0.9.0-beta)
+**Previous version** | [Download v0.9.1-beta Windows installer](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.exe) | [Old release and source code](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/tag/v0.9.1-beta)
 
 Both methods require an ENET connection and SSH access already enabled on the head unit. **Park the car, keep power stable and disconnect CarPlay before making changes.** Read the [installation and recovery guide](install.md) first. The Windows EXE is unsigned.
 
 ## Features
 
-### Turn-by-Turn Guidance
-- Shows turn arrows, roundabout exits, distance, and street names on the HUD or cluster.
-- Keeps arrows stable when the app recalculates a route.
-- RC3 shows short Apple Maps instructions when they include the complete road name. For generic instructions, the street name stays visible.
+### Turn-by-Turn Guidance (G-Series Ethernet and F-Series MOST)
+- Shows turn arrows, roundabout exits, lane recommendations, distance and street names on the HUD or digital cluster.
+- Automatically detects G-series Ethernet clusters (`cphud-hg`) and F-series MOST clusters/HUDs (`cphud-most`) during installation.
+- Keeps arrows stable when the app recalculates a route or pauses updates while stationary.
+- Shows short Apple Maps instructions when they include the road name, `Start on`, `Merge onto`, or an unnamed destination maneuver (such as turning into a parking lot).
 
 ![Turn left onto Park Avenue in 350 m or exit right onto Airport Road in 600 m](assets/turn-arrows-a49f42ff.png)
 
-### High-Guidance View and Progress Bar
-- Switches the HUD to the High-Guidance view when a turn is within 220 m.
-- Shows a perspective road graphic, turn arrows, roundabout exit numbers and a live countdown bar.
-- RC5 uses BMW's native lane arrows in both views for ordinary lanes. When a lane has multiple directions and the whole row is supported, High Guidance draws the recommended branch in white and the other branches in grey. Unsupported rows keep BMW's single arrow per lane.
-- Apple Maps can request lanes up to 1,200 m before a maneuver. The default range without that request remains 800 m. Short Apple Maps instructions such as “Merge onto M621” and “Start on Main Street” keep the road named in the instruction.
+### High-Guidance View and Progress Bar (G-Series Ethernet)
+- Switches the HUD or 6WB cluster to the High-Guidance view when a turn is within 220 m.
+- Shows a perspective road graphic, turn arrows, roundabout exit numbers, a checkered arrival flag and a live upward-draining countdown bar.
+- Uses BMW's native lane arrows in both views for single-direction lanes. When a lane has multiple directions and the whole row is supported, High-Guidance draws the recommended branch in white and the other branches in grey.
+- Apple Maps can request lanes up to 1,200 m before a maneuver (800 m default range otherwise).
 - Uses a pure black background so the graphic stays transparent on the windshield.
-- Works with Apple Maps, Google Maps, Yandex Navi, and Waze.
-- Uses 0% CPU when no route is active.
-- Falls back to standard HUD arrows if High-Guidance is off.
+- Works with Apple Maps, Google Maps, Yandex Navi and Waze, with 0% CPU when no route is active.
 
 ![High-Guidance HUD Preview](assets/high-guidance-preview.png)
 
 ### Waze Support
 - Reads the Waze turn banner on the screen in Day and Night modes.
 - Works in full-screen view and in CarPlay Dashboard split view.
-- In full-screen Waze, the HUD or cluster can show lane recommendations when the banner displays a clear row of arrows. The reader needs two matching frames. For lanes with several directions it uses the highlighted arrow. Dashboard split view shows the maneuver without lane recommendations.
-- Shows turns, forks, highway exits, U-turns, arrival, roundabouts with exit numbers, distance, and street names.
-- Starts automatically when Waze resumes a route after a car restart.
-- Uses 0% capture CPU when Apple Maps, Google Maps, or Yandex Navi is active.
+- Supports lane guidance in full-screen Waze when the banner displays a clear row of lane arrows.
+- Shows turns, forks, highway exits, U-turns, arrival, roundabouts (with or without interior exit numbers), distance and street names, while filtering snow and transition artifacts.
+- Starts automatically when Waze resumes a route after a car restart and uses 0% capture CPU when another navigation app is active.
 
 **NOTE:** Keep Waze visible on the CarPlay screen (full-screen or split view). iOS Waze does not send navigation data in the background.
 
-### Automatic Yield to BMW Navigation
-- Stops CarPlay HUD output when you start a built-in BMW navigation route.
-- Does not cancel the built-in BMW route.
-- Starts CarPlay HUD output again when the BMW route ends or when you start a new CarPlay route.
+### Automatic Yield to BMW Navigation and Vehicle Alerts
+- Stops CarPlay HUD output when you start a built-in BMW navigation route without canceling the BMW route, and resumes when the BMW route ends.
+- Yields priority on MOST clusters and HUDs whenever vehicle Check Control or safety alerts are displayed.
 
 ---
 
@@ -82,13 +84,18 @@ Both methods require an ENET connection and SSH access already enabled on the he
 
 **CAUTION:** YOU USE THIS SOFTWARE AT YOUR OWN RISK. DO NOT RUN COMMANDS OR CHANGE FILES UNLESS YOU ACCEPT THIS RISK. IF YOU DAMAGE THE HEAD UNIT, ONLY BMW CAN REFLASH IT. THIS SOFTWARE HAS NO WARRANTY.
 
-- Earlier builds were tested on a BMW G30 (`NBTevo_Y21432J`) with a 6WB cluster and HUD. The new installer still needs a full in-car test.
-- I do not support bench setups, retrofits, or other firmware versions.
+- Tested on BMW G-series Ethernet clusters (including G30, G01 and G11) and F-series MOST clusters/HUDs with NBT Evo ID5/ID6 (including F36 6WB + HUD, F30 and F83 6WA + HUD). Always run **Test in RAM** while parked with the cluster awake before installing.
+- I do not support bench setups, retrofits, or incompatible firmware versions.
 - If your head unit uses a different `ipod-drvr-iap2.so` file, the hook turns itself off and runs stock software.
 
 ---
 
 ## Previous releases
+
+### `v0.9.1-beta`
+
+- **Standalone Windows installer:** Single `.exe` with built-in SSH (enter your SSH password, default `ts&SK412`, once per session; never saved to disk), CarPlay-disconnected safety checks, local backup, staged self-tests and read-only verification.
+- **Navigation and diagnostics:** Initial automatic US/UK imperial distance detection, `Start On` hold, destination address on arrival, Waze snow-overlay filtering and 640 KiB bounded RAM logs.
 
 ### `v0.9.0-beta`
 
@@ -118,4 +125,4 @@ This project uses the **PolyForm Noncommercial License 1.0.0** ([`LICENSE`](LICE
 
 This software is free for personal, non-commercial use. Do not sell this software, charge for installation, or bundle it with paid products or services. If you paid for this software, you were scammed.
 
-*(KOMBI output is adapted from [NBT-AAD](https://github.com/Sq00ky/Supra-iDrive6-Android-Auto). iAP2 route guidance definitions are based on [mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi).)*
+*(KOMBI output is adapted from [NBT-AAD](https://github.com/Sq00ky/Supra-iDrive6-Android-Auto). iAP2 route guidance definitions are based on [mib2q-carplay-rgi](https://github.com/luka-dev/mib2q-carplay-rgi). MOST support is adapted from [nbtevo-carplay-advanced](https://github.com/st1ng/nbtevo-carplay-advanced/tree/19a21c8dced60e4b59941b929ad7ccd2d3f02a71) - Required Notice: Copyright 2026 nbtevo-carplay-advanced contributors, PolyForm Noncommercial 1.0.0, including Mapbox maneuver drawings under ISC; see [`src/most/NOTICE`](src/most/NOTICE).)*

@@ -325,8 +325,10 @@ volatile u32 g_burstMs, g_burstN, g_foreignLogged;
 // call while the CarPlay picture is up "covers" it: nothing of ours is sent (no effect, no distance) until the other client has been
 // quiet kCoverMs, then the whole picture is drawn again. A client that never stops (more than kCoverMaxMs at a stretch: the stray
 // senders 1.3.2 met) is ignored for the rest of the session, as before 1.4.5.
-const u32 kCoverMs = 4000, kCoverMaxMs = 15000;
-volatile u32 g_coverMs;  // the last such call (0: none)
+const u32 kCoverMs = 5000, kCoverMaxMs = 60000;
+volatile u32 g_coverMs;      // the last such call (0: none)
+volatile bool g_coverNewPic; // a new picture call arrived while non-picture chatter was capped
+volatile bool g_coverHadPic;
 bool pictureCall(u16 fkt) {
   return fkt == 0x21D || fkt == 0x21E || fkt == 0x20E || fkt == 0x220 || fkt == 0xC05 || fkt == 0xC09;
 }
@@ -353,8 +355,11 @@ void navSeen(u8 inst, u16 src, u16 dst, u16 fkt, u8 op, const u8 *d, u32 n) {
   }
   if (waiting || starts)
     g_navMs = now ? now : 1;  // not now | 1: one millisecond ahead, now - g_navMs wrapped round
-  else
+  else {
+    if (pictureCall(fkt))
+      g_coverNewPic = true;
     g_coverMs = now ? now : 1;  // not the BMW navigation's burst: maybe a warning over our picture (the worker decides)
+  }
 }
 
 void onData(void *, void *is) {
@@ -2139,12 +2144,47 @@ void redrawSoon() {
 }
 // The worker's step for g_coverMs (1.4.5, above navSeen): true = covered, send nothing of ours this tick. The first covered tick
 // forgets the picture (redrawSoon), so the tick after the other client's last call + kCoverMs draws it whole again.
+// Never lock out warnings for the whole session: once a continuous sender stops for kCoverMs (or a new picture alert arrives over
+// non-picture chatter), re-arm yielding so Check Control and collision/pedestrian alerts always take priority.
 volatile u32 g_coverFrom, g_coverLogs;
 volatile bool g_coverOff;
+u32 coverMaxMs() {
+  int fd = open("/dev/shmem/cphud_most_cover_max_s", 0);
+  if (fd < 0)
+    return kCoverMaxMs;
+  char b[16] = { 0 };
+  long n = read(fd, b, sizeof b - 1);
+  close(fd);
+  if (n <= 0 || b[0] < '0' || b[0] > '9')
+    return kCoverMaxMs;
+  u32 s = num(b);
+  return s > 3600 ? 3600000u : s * 1000u;  // 0 = unlimited yield while another client draws
+}
 bool coverStep(u32 now) {
   u32 c = g_coverMs;
   bool recent = c && now - c < kCoverMs;
-  if (recent && !g_coverOff && (g_shown || g_coverFrom)) {
+  if (!recent) {
+    g_coverOff = false;
+    g_coverNewPic = false;
+    g_coverHadPic = false;
+    if (g_coverFrom) {
+      g_coverFrom = 0;
+      if (g_coverLogs <= 20 && g_log)
+        g_log("MOST: the other client is done: CarPlay guidance drawn again");
+    }
+    return false;
+  }
+  if (g_coverNewPic) {
+    g_coverNewPic = false;
+    if (g_coverOff && !g_coverHadPic) {
+      g_coverOff = false;
+      g_coverFrom = now ? now : 1;
+      redrawSoon();
+    }
+    g_coverHadPic = true;
+  }
+  if (!g_coverOff && (g_shown || g_coverFrom)) {
+    u32 maxMs = coverMaxMs();
     if (!g_coverFrom) {
       g_coverFrom = now ? now : 1;
       if (g_coverLogs < 20 && g_log) {
@@ -2152,18 +2192,13 @@ bool coverStep(u32 now) {
         g_log("MOST: another client drew over the CarPlay picture (a warning?): CarPlay waits until it is done");
       }
       redrawSoon();  // nothing of ours until then, the whole picture after
-    } else if (now - g_coverFrom > kCoverMaxMs) {
+    } else if (maxMs && now - g_coverFrom > maxMs) {
       g_coverOff = true;
-      if (g_log)
-        g_log("MOST: the other client keeps drawing: ignored for this session, CarPlay guidance draws");
+      if (g_coverLogs < 20 && g_log)
+        g_log("MOST: the other client keeps drawing past cover window: CarPlay resumes until next quiet gap");
     }
     if (!g_coverOff)
       return true;
-  }
-  if (g_coverFrom) {
-    g_coverFrom = 0;
-    if (g_coverLogs <= 20 && g_log)
-      g_log("MOST: the other client is done: CarPlay guidance drawn again");
   }
   return false;
 }

@@ -413,7 +413,8 @@ private:
     }
 
     // Apple sometimes names the road *after* the merge in after_road.
-    // Only accept a standalone label with a named target and matching maneuver.
+    // Only accept a standalone label with a named target and matching maneuver,
+    // or a concise instruction when CarPlay provides no target road name (e.g. parking lot).
     static bool usefulInstruction(const CachedManeuver& m) {
         const std::string& text = m.description;
         const std::string& road = m.after_road;
@@ -425,8 +426,12 @@ private:
             return namedTarget(text, "Start on ");
         if ((m.type == IM_STRAIGHT || m.type == IM_ON_RAMP) && namedTarget(text, "Merge onto "))
             return true;
+        if (road.empty()) {
+            return text[0] != ' ' && text[text.size() - 1] != ' ' &&
+                   text.find_first_not_of(" /") != std::string::npos;
+        }
         // For all other instructions require a complete road label, not a substring.
-        if (road.empty() || text.size() <= road.size()) return false;
+        if (text.size() <= road.size()) return false;
         size_t at = text.find(road);
         if (at == std::string::npos) return false;
         size_t end = at + road.size();

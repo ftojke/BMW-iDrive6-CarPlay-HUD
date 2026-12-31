@@ -662,6 +662,8 @@ static void test_apple_merge_and_start() {
         {IM_STRAIGHT, "M1 N", "Merge onto M62", "Merge onto M62"},
         {IM_STRAIGHT, "M621", "Merge onto M62", "Merge onto M62"},
         {IM_ON_RAMP, NULL, "Merge onto M62", "Merge onto M62"},
+        {IM_RIGHT_TURN, NULL, "Turn right into parking lot", "Turn right into parking lot"},
+        {IM_LEFT_TURN, NULL, "Turn into parking lot", "Turn into parking lot"},
         {IM_START_ROUTE, "Main Rd", "Start on Main Rd", "Start on Main Rd"},
         {IM_START_ROUTE, NULL, "Start on A1", "Start on A1"},
         {IM_START_ROUTE, "Main Rd", "Start on   ", "Main Rd"},
@@ -685,6 +687,21 @@ static void test_apple_merge_and_start() {
         feed(st, update(iap2::RS_ROUTE_SET, "Google Maps", 1, 0, 370, 1));
         CHECK(st.currentView(v));
         CHECK_STR(v.road, cases[i].road ? cases[i].road : "Current Rd");
+    }
+
+    // Blank / whitespace-only description with empty after_road falls back to current_road_.
+    {
+        RgiState st;
+        feed(st, update(iap2::RS_ROUTE_SET, "Apple Maps", 1, 0, 120, 1));
+        feed(st, maneuver(0, IM_RIGHT_TURN, NULL, 1));
+        std::vector<uint8_t> pm;
+        t::u16(pm, iap2::RGM_INDEX, 0);
+        t::str(pm, iap2::RGM_DESCRIPTION, "   ");
+        feed(st, t::framed(iap2::MSG_RG_MANEUVER, pm));
+        CpView v;
+        CHECK(st.currentView(v));
+        CHECK_STR(v.road, "Current Rd");
+        CHECK(v.road_is_fallback);
     }
 }
 

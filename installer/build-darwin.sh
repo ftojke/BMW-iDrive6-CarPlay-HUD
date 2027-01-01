@@ -36,6 +36,7 @@ prepare_payload() {
   copy_payload "$repo/build/libnbt_carplay_hud_real.so" libnbt_carplay_hud.so
   copy_payload "$repo/build/cphud-hg" cphud-hg
   copy_payload "$repo/build/cphud-waze" cphud-waze
+  copy_payload "$repo/build/cphud-most" cphud-most
   copy_payload "$repo/hook/mm-ipod-wrapper.sh" mm-ipod-wrapper.sh lf
   copy_payload "$repo/hook/iap2_ident.cfgfrag" iap2_ident.cfgfrag lf
   copy_payload "$repo/VERSION" VERSION lf
@@ -62,6 +63,7 @@ prepare_payload() {
       [ -f "$dir/LICENSE" ] || { echo "License missing for $name" >&2; exit 1; }
       echo; echo "$name"; cat "$dir/LICENSE"
     done
+    echo; cat "$repo/src/most/NOTICE"
   } >"$payload/LICENSE.txt"
 }
 

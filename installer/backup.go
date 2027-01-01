@@ -37,13 +37,19 @@ func validSystemPath(name string) bool {
 }
 
 func (e *engine) listSystem() ([]systemEntry, error) {
-	listing, err := e.text(renderWalker(shellQuote(systemRoot)+" "+shellQuote(connectionRoot), "''"))
-	lines := strings.Split(listing, "\n")
+	e.report(5, "Listing system files")
+	listing := &capture{limit: 32 << 20}
+	_, err := e.hu.stream(renderWalker(shellQuote(systemRoot)+" "+shellQuote(connectionRoot), "''"), writer{listing})
+	if err != nil {
+		return nil, fmt.Errorf("Directory listing stream failed: %w", err)
+	}
+	if listing.excess {
+		return nil, errors.New("Directory listing exceeds 32 MiB")
+	}
+	text := strings.TrimSpace(strings.ReplaceAll(listing.String(), "\r", ""))
+	lines := strings.Split(text, "\n")
 	if lines[len(lines)-1] != walkEnd {
 		return nil, errors.New("Directory listing incomplete")
-	}
-	if err != nil {
-		return nil, err
 	}
 	entries := make([]systemEntry, 0, len(lines)-1)
 	seen := make(map[string]bool)

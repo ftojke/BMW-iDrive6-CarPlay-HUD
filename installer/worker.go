@@ -74,6 +74,8 @@ func activityStage(action string, level int, message string) string {
 	}
 	if action == "backup" || action == "compare" {
 		switch {
+		case level == 5:
+			return "Listing system files"
 		case level == 10:
 			return "Directory listing complete"
 		case action == "backup" && level == 100:

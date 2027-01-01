@@ -96,6 +96,13 @@ func TestBackupZIPAndManifest(t *testing.T) {
 	}
 }
 
+func TestBackupStreamsSystemListing(t *testing.T) {
+	e, _ := backupFixture(t)
+	if err := e.start("backup"); err != nil {
+		t.Fatalf("backup failed when walker run was unavailable: %v", err)
+	}
+}
+
 func TestBackupReadOnly(t *testing.T) {
 	e, u := backupFixture(t)
 	if err := e.start("backup"); err != nil {
@@ -154,6 +161,38 @@ func TestBackupIncompleteListing(t *testing.T) {
 	}
 }
 
+func TestSystemListingStreamError(t *testing.T) {
+	e, u := backupFixture(t)
+	u.walkReply = "partial"
+	u.walkStreamErr = io.ErrUnexpectedEOF
+	_, err := e.listSystem()
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), io.ErrUnexpectedEOF.Error()) {
+		t.Fatalf("listing error = %v, want stream cause", err)
+	}
+}
+
+func TestSystemListingTooLarge(t *testing.T) {
+	e, u := backupFixture(t)
+	u.walkReply = strings.Repeat("x", (32<<20)+1)
+	_, err := e.listSystem()
+	if err == nil || err.Error() != "Directory listing exceeds 32 MiB" {
+		t.Fatalf("listing error = %v, want size limit error", err)
+	}
+}
+
+func TestSystemListingReportsActivity(t *testing.T) {
+	e, _ := backupFixture(t)
+	var level int
+	var message string
+	e.report = func(n int, s string) { level, message = n, s }
+	if _, err := e.listSystem(); err != nil {
+		t.Fatal(err)
+	}
+	if level != 5 || message != "Listing system files" {
+		t.Fatalf("listing report = %d %q", level, message)
+	}
+}
+
 func TestBackupProgress(t *testing.T) {
 	e, u := backupFixture(t)
 	var listing strings.Builder
@@ -176,10 +215,10 @@ func TestBackupProgress(t *testing.T) {
 	if err := e.start("backup"); err != nil {
 		t.Fatalf("backup failed: %v", err)
 	}
-	if len(levels) < 4 || levels[1] != 10 || levels[len(levels)-2] != 95 || levels[len(levels)-1] != 100 {
+	if len(levels) < 4 || levels[2] != 10 || levels[len(levels)-2] != 95 || levels[len(levels)-1] != 100 {
 		t.Fatalf("unexpected progress: %v", levels)
 	}
-	for i := 1; i < len(levels); i++ {
+	for i := 3; i < len(levels); i++ {
 		if levels[i] <= levels[i-1] {
 			t.Fatalf("progress did not advance: %v", levels)
 		}

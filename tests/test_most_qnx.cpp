@@ -150,6 +150,53 @@ static void testCoverPriority() {
     assert(!coverStep(81000));
     g_coverMs = 0;
 }
+static void testF15Fallback() {
+    u16 frame=hFrame, streetHandle=hStreet, dist=hDist, unit=hUnit, a=hBufA, b=hBufB, bar=hBar, visible=g_visible;
+    u16 host2=g_hostOf[1];
+    bool known=g_mapKnown, fixed=g_textFixed, learnt=g_textsLearnt, wide=g_6wb;
+    int layoutGuess=g_layoutGuess;
+    bool boxFixed=g_boxFixed, switched=g_f15Switched, measure=g_measureDue, shown=g_shown;
+    int car=g_car, mode=g_boxMode;
+    Box box=g_box;
+    hudh::FieldProbe probe=g_fieldProbe;
+    u32 textNo=g_textNo, textOut=g_textOut;
+    g_textOut=g_textIn;
+    g_shown=false; g_6wb=false; g_layoutGuess=1; g_car=kCarAuto;
+    g_mapKnown=false; g_textFixed=false; g_textsLearnt=false; g_hostOf[1]=0;
+    hStreet=2; hDist=3; hUnit=4; g_f15Switched=false;
+    g_fieldProbe = hudh::FieldProbe();
+    answer(2,false,false); answer(3,false,false); answer(4,false,false);
+    assert(!fallbackF15());
+    answer(2,true); answer(2,false); answer(3,false); answer(4,false);
+    assert(!fallbackF15());
+    g_fieldProbe = hudh::FieldProbe();
+    answer(2,false); answer(3,false); answer(4,false);
+    assert(!fallbackF15());
+    answer(2,false); answer(3,false); answer(4,false);
+    g_layoutGuess=0; assert(!fallbackF15()); g_layoutGuess=1;
+    g_mapKnown=true; assert(!fallbackF15()); g_mapKnown=false;
+    g_textFixed=true; assert(!fallbackF15()); g_textFixed=false;
+    g_textsLearnt=true; assert(!fallbackF15()); g_textsLearnt=false;
+    g_6wb=true; assert(!fallbackF15()); g_6wb=false;
+    g_hostOf[1]=0x102; assert(!fallbackF15()); g_hostOf[1]=0;
+    g_boxFixed=true; g_boxMode=kBoxFit;
+    Box fixedBox={10,20,30,40}; g_box=fixedBox;
+    assert(fallbackF15());
+    assert(hStreet==12 && hDist==16 && hUnit==13 && hBufA==4 && hBufB==5);
+    assert(g_boxMode==kBoxFit && g_box.x0==10 && g_box.y0==20 && g_box.x1==30 && g_box.y1==40);
+    assert(!fallbackF15());
+    g_f15Switched=false; g_mapKnown=false; hStreet=2; hDist=3; hUnit=4; g_boxFixed=false;
+    assert(fallbackF15());
+    assert(hStreet==12 && hDist==16 && hUnit==13 && hBufA==4 && hBufB==5 && g_measureDue);
+    assert(g_boxMode==kBoxFit && g_box.x0==50 && g_box.y0==15 && g_box.x1==130 && g_box.y1==95);
+    fitBox(0,0);
+    assert(g_boxMode==kBoxFit && g_box.x0==50 && g_box.y0==15 && g_box.x1==130 && g_box.y1==95);
+    fitBox(120,72); assert(g_boxMode==kBoxMini);
+    hFrame=frame; hStreet=streetHandle; hDist=dist; hUnit=unit; hBufA=a; hBufB=b; hBar=bar; g_visible=visible;
+    g_hostOf[1]=host2; g_mapKnown=known; g_textFixed=fixed; g_textsLearnt=learnt; g_6wb=wide; g_layoutGuess=layoutGuess;
+    g_boxFixed=boxFixed; g_f15Switched=switched; g_measureDue=measure; g_shown=shown; g_car=car; g_boxMode=mode; g_box=box;
+    g_fieldProbe=probe; g_textNo=textNo; g_textOut=textOut;
+}
 int main() {
     static char client[1024];
     g_cli = client;
@@ -169,6 +216,7 @@ int main() {
     use6wb("fixture");
     assert(g_6wb && g_mirror);
     testTexts();
+    testF15Fallback();
     texts[0] = texts[2] = 0;
     Guide g;
     assert(!readGuide(g));

@@ -21,6 +21,36 @@ namespace hudh {
 struct Map {
   unsigned short frame, street, dist, unit, bufA, bufB, bar;
 };
+// BMW F15, 6WA with a windscreen HUD.
+const Map kF15Map = { 1, 12, 16, 13, 4, 5, 0 };
+struct FieldProbe {
+  volatile unsigned char refused[3], accepted;
+  unsigned retryFrom;
+  bool retryStarted, retried;
+  void answer(unsigned handle, bool taken) {
+    if (handle < 2 || handle > 4)
+      return;
+    unsigned i = handle - 2;
+    if (taken)
+      accepted = 1;
+    else if (refused[i] < 2)
+      refused[i]++;
+  }
+  bool refusedAll() const { return !accepted && refused[0] >= 2 && refused[1] >= 2 && refused[2] >= 2; }
+  bool retryDue(unsigned now) {
+    if (accepted || retried || !refused[0] || !refused[1] || !refused[2])
+      return false;
+    if (!retryStarted) {
+      retryStarted = true;
+      retryFrom = now;
+      return false;
+    }
+    if (now - retryFrom < 3000)
+      return false;
+    retried = true;
+    return true;
+  }
+};
 inline Map defaults() {
   Map m = { 1, 2, 3, 4, 5, 6, 0 };
   return m;

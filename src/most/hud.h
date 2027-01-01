@@ -122,6 +122,7 @@ inline int slotOf(u8 inst) {
 void readTextEnc();
 void textAnswer(bool taken, const u8 *d, u32 n);  // the cluster's answer to a SetText of ours (setText's coding fallback)
 void textSeen(u16 h, u32 now);  // the HUD answered the BMW navigation's SetText on handle h (1.5.0, issue #28: learnTexts)
+hudh::FieldProbe g_fieldProbe;
 volatile u32 g_textNo;          // our SetText refused on the terminal drawn on (1.5.0: learnTexts takes the navigation's after 2)
 bool g_streetDesc = true;  // 1.3.11: the street line falls back to the maneuver description (switch hud_street "road": off)
 void readBox2();                            // hud_box_2 (1.3.9)
@@ -477,6 +478,8 @@ void onData(void *, void *is) {
     if (dst == g_self && src != g_self && inst == g_inst && fkt == 0x210 && (op == kOpResultAck || op == 0xF || op == 9)) {
       if (op != kOpResultAck)
         g_textNo++;
+      if ((op == kOpResultAck && an >= 2) || (op == 9 && an == 4))
+        g_fieldProbe.answer((u16)(p[32] << 8 | p[33]), op == kOpResultAck);
       textAnswer(op == kOpResultAck, p + 32, an);
     }
     if (dst == g_self && src != g_self && inst == g_inst && (fkt == 0x21D || fkt == 0x220 || fkt == 0x20E)) {
@@ -1878,6 +1881,25 @@ void useMap(const hudh::Map &m, const char *why) {
   logMap(head, m, why);
   textOverride();
 }
+// The default text handles were refused on the BMW F15, 6WA with a windscreen HUD.
+bool g_f15Switched;
+bool canFallbackF15() {
+  return g_layoutGuess && !g_f15Switched && !g_6wb && !g_mapKnown && !g_textFixed && !g_textsLearnt &&
+         hStreet == 2 && hDist == 3 && hUnit == 4 && !g_hostOf[1];
+}
+bool fallbackF15() {
+  if (!canFallbackF15() || !g_fieldProbe.refusedAll())
+    return false;
+  g_f15Switched = true;
+  useMap(hudh::kF15Map, "the default fields were refused");
+  if (!g_boxFixed) {
+    Box b = { 50, 15, 130, 95 };
+    g_box = b;
+    g_boxMode = kBoxFit;
+    logBox("the default fields were refused");
+  }
+  return true;
+}
 // the other terminal's map: its copies use it, and (unless hud_inst decided) the copies start
 void useMirrorMap(const hudh::Map &m, const char *why) {
   g_mmap = m;
@@ -2241,13 +2263,17 @@ void *worker(void *) {
       g_mirrorAsked = true;
       askMirrorSize();
     }
-    if (layoutRetry(nowMs()) || refusedSwitch())
+    if (layoutRetry(nowMs()))
       redrawSoon();
     if (g_textRedo) {  // a wide text refused (1.3.9): the texts again
       g_textRedo = 0;
       redrawSoon();
     }
     if (learnTexts())  // the navigation's own text handles (1.5.0, issue #28)
+      redrawSoon();
+    if (fallbackF15() || refusedSwitch())
+      redrawSoon();
+    else if (canFallbackF15() && g_fieldProbe.retryDue(nowMs()))
       redrawSoon();
     if (g_firstMs && nowMs() - g_firstMs > 3000) {  // the first picture's answers (1.3.2): whether the cluster takes our calls
       g_firstMs = 0;

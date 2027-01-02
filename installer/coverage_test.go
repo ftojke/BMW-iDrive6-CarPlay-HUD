@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -18,6 +19,18 @@ func (r coverageRemote) run(cmd string, input []byte) ([]byte, error) {
 		return b, err
 	}
 	return r.fakeUnit.run(cmd, input)
+}
+
+func (r coverageRemote) stream(cmd string, w io.Writer) (int64, error) {
+	if b, err, ok := r.override(cmd); ok {
+		r.commands = append(r.commands, cmd)
+		n, writeErr := w.Write(b)
+		if writeErr != nil {
+			return int64(n), writeErr
+		}
+		return int64(n), err
+	}
+	return r.fakeUnit.stream(cmd, w)
 }
 
 func TestEngineCoverage(t *testing.T) {

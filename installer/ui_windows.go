@@ -3,14 +3,9 @@ package main
 
 import (
 	"fmt"
-	"net"
-	"os"
-	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -20,7 +15,6 @@ var (
 	user   = windows.NewLazySystemDLL("user32.dll")
 	gdi    = windows.NewLazySystemDLL("gdi32.dll")
 	kernel = windows.NewLazySystemDLL("kernel32.dll")
-	shell  = windows.NewLazySystemDLL("shell32.dll")
 )
 
 func call(d *windows.LazyDLL, name string, args ...uintptr) uintptr {
@@ -76,14 +70,16 @@ type uiEvent struct {
 var events = make(chan uiEvent, 128)
 
 const (
-	uiMessage  = 0x8001
-	eventTimer = 0x4350
-	navy       = 0x102540
-	ink        = 0x14263c
-	muted      = 0x51667d
-	blue       = 0x075ec3
-	paper      = 0xffffff
-	sky        = 0xeff4fa
+	uiMessage        = 0x8001
+	eventTimer       = 0x4350
+	navy             = 0x102540
+	ink              = 0x14263c
+	muted            = 0x51667d
+	blue             = 0x075ec3
+	paper            = 0xffffff
+	sky              = 0xeff4fa
+	mainWindowHeight = 622
+	activityTop      = 359
 )
 
 type installerUI struct {
@@ -132,98 +128,6 @@ func post(e uiEvent)         { events <- e; u("PostMessageW", win.h, uiMessage, 
 func report(n int, s string) { post(uiEvent{n, s, nil}) }
 func ask(s string) bool      { c := make(chan bool, 1); post(uiEvent{-2, s, c}); return <-c }
 
-func privateFolder() (string, error) {
-	base, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(base, "CarPlay HUD", "Installer")
-	if err = os.MkdirAll(path, 0700); err != nil {
-		return "", err
-	}
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return "", err
-	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")")
-	if err != nil {
-		return "", err
-	}
-	acl, _, err := sd.DACL()
-	if err != nil {
-		return "", err
-	}
-	if err = windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil); err != nil {
-		return "", err
-	}
-	return path, nil
-}
-
-// Record stage names before dispatch to the UI. Keep network addresses,
-// configuration, paths, remote stderr and credentials out of the log.
-func runAction(action, addr, password, folder string, confirm func(string) bool) {
-	var last int
-	f, logErr := os.CreateTemp(folder, "Activity-"+action+"-*.log")
-	if logErr == nil {
-		defer f.Close()
-	} else {
-		report(-1, "Local activity log unavailable.")
-	}
-	logStage := func(s string) {
-		if f != nil {
-			fmt.Fprintln(f, time.Now().Format(time.RFC3339Nano), action, s)
-		}
-	}
-	progress := func(n int, s string) {
-		if n >= 0 {
-			last = n
-		}
-		stage := s
-		switch n {
-		case 4:
-			stage = "Connecting"
-		case 26:
-			stage = "Installed state checked"
-		case 36:
-			stage = "Backup saved"
-		case 100:
-			if action == "logs" {
-				stage = "Logs saved"
-			} else if action == "waze-stop" {
-				stage = "Waze recorder stopped"
-			}
-		}
-		logStage(fmt.Sprintf("%d %s", n, stage))
-		report(n, s)
-	}
-	err := perform(action, addr, password, folder, progress, confirm)
-	if err != nil {
-		logStage(fmt.Sprintf("Stopped at %d", last))
-		report(-4, err.Error())
-		return
-	}
-	if last == 0 {
-		logStage("Cancelled")
-	} else {
-		logStage("Complete")
-	}
-	report(-3, "")
-}
-
-func perform(action, addr, password, folder string, report func(int, string), ask func(string) bool) error {
-	report(4, "Connecting to "+addr)
-	client, err := connect(addr, password, ask)
-	if err != nil {
-		return err
-	}
-	defer client.close()
-	e := engine{hu: client, folder: folder, report: report, ask: ask}
-	return e.start(action)
-}
-
-var actions = map[int]string{11: "check", 12: "logs", 13: "install", 14: "uninstall", 17: "ram", 18: "waze-start", 19: "waze-stop", 21: "rg-start", 22: "rg-stop"}
-var buttons = map[int]string{11: "Check version", 12: "Download logs", 13: "Install / Update", 14: "Uninstall", 15: "Open folder", 16: "Licenses", 17: "Test in RAM", 18: "Start recording", 19: "Stop && download ZIP", 21: "Start recording", 22: "Stop && download ZIP", 23: "Additional diagnostics"}
-
 func (w *installerUI) busyState(b bool) {
 	w.busy = b
 	enabled := uintptr(1)
@@ -231,14 +135,14 @@ func (w *installerUI) busyState(b bool) {
 		enabled = 0
 	}
 	for id, h := range w.controls {
-		if id <= 3 || id == 23 || actions[id] != "" {
+		if !controlEnabled(id, true) {
 			u("EnableWindow", h, enabled)
 		}
 	}
 	u("InvalidateRect", w.h, 0, 0)
 }
-func (w *installerUI) click(id int) {
-	if id == 23 && !w.busy {
+func (w *installerUI) setDiagnosticsVisible(visible bool) {
+	if visible {
 		var r rect
 		u("GetWindowRect", w.h, ptr(&r))
 		var d rect
@@ -249,55 +153,62 @@ func (w *installerUI) click(id int) {
 		u("SetFocus", w.controls[18])
 		return
 	}
+	u("EnableWindow", w.h, 1)
+	u("ShowWindow", w.diag, 0)
+	u("SetActiveWindow", w.h)
+	u("SetFocus", w.controls[23])
+}
+func (w *installerUI) click(id int) {
+	if !controlEnabled(id, w.busy) {
+		return
+	}
+	if id == 23 || diagnosticButton(id) {
+		visible := u("IsWindowVisible", w.diag) != 0
+		if next := diagnosticsVisible(visible, id); next != visible {
+			w.setDiagnosticsVisible(next)
+		}
+	}
 	if id == 15 {
 		if w.folder == "" {
 			return
 		}
-		p := str(w.folder)
-		if call(shell, "ShellExecuteW", w.h, 0, ptr(p), 0, 0, 1) <= 32 {
+		if err := openPath(w.h, w.folder); err != nil {
 			popup(w.folder, 0x40)
 		}
-		runtime.KeepAlive(p)
 		return
 	}
 	if id == 16 {
-		name := filepath.Join(w.folder, "LICENSE.txt")
-		if err := os.WriteFile(name, payload("LICENSE.txt"), 0600); err != nil {
+		name, err := writeLicense(w.folder)
+		if err != nil {
 			popup(err.Error(), 0x10)
 			return
 		}
-		p := str(name)
-		call(shell, "ShellExecuteW", w.h, 0, ptr(p), 0, 0, 1)
-		runtime.KeepAlive(p)
+		_ = openPath(w.h, name)
 		return
 	}
-	action := actions[id]
-	if action == "" || w.busy {
-		return
-	}
-	ip := strings.TrimSpace(text(w.host))
-	port, err := strconv.Atoi(text(w.port))
-	if err != nil || port < 1 || port > 65535 || net.ParseIP(ip).To4() == nil {
-		popup("Enter the IPv4 address and a port from 1 to 65535.", 0x30)
+	action := uiActions[id]
+	if action == "" {
 		return
 	}
 	pass := text(w.pass)
-	if pass == "" {
-		u("SetFocus", w.pass)
-		popup("Enter the head unit SSH password.", 0x30)
+	endpoint, err := validateEndpoint(text(w.host), text(w.port), pass)
+	if err != nil {
+		if err.Error() == "Enter the head unit SSH password." {
+			u("SetFocus", w.pass)
+		}
+		popup(err.Error(), 0x30)
 		return
 	}
 	// The masked edit control retains the password for this endpoint until
 	// the user clears it, changes the endpoint, or closes the window.
-	w.status = buttons[id]
+	w.status = uiButtons[id]
 	w.color = blue
 	w.progress = 0
 	w.historyText = ""
 	setText(w.history, "")
 	w.busyState(true)
-	endpoint := net.JoinHostPort(ip, strconv.Itoa(port))
 	folder := w.folder
-	go runAction(action, endpoint, pass, folder, ask)
+	go runAction(action, endpoint, pass, folder, report, ask)
 }
 
 // A wake-up is a hint. A delayed or lost window message must never strand
@@ -375,29 +286,31 @@ func (w *installerUI) initControls() {
 		u("SendMessageW", h, 0xd3, 3, 0x50005)
 	}
 	for j, i := range []int{11, 12, 17, 13, 14} {
-		w.child(i, "BUTTON", buttons[i], 0, 0, 34+j*122, 226, 116, 34, w.small)
+		w.child(i, "BUTTON", uiButtons[i], 0, 0, 34+j*122, 226, 116, 34, w.small)
 	}
-	w.child(23, "BUTTON", buttons[23], 0, 0, 456, 268, 182, 34, w.small)
-	w.child(18, "BUTTON", buttons[18], 0, 0, 298, 88, 140, 34, w.small)
-	w.child(19, "BUTTON", buttons[19], 0, 0, 444, 88, 182, 34, w.small)
-	w.child(21, "BUTTON", buttons[21], 0, 0, 298, 153, 140, 34, w.small)
-	w.child(22, "BUTTON", buttons[22], 0, 0, 444, 153, 182, 34, w.small)
-	w.history = w.child(20, "EDIT", "", 0x200000|0x800|0x40|4, 0, 42, 380, 589, 133, w.mono)
-	w.child(15, "BUTTON", buttons[15], 0, 0, 522, 531, 116, 30, w.small)
-	w.child(16, "BUTTON", buttons[16], 0, 0, 32, 531, 75, 30, w.small)
+	w.child(24, "BUTTON", uiButtons[24], 0, 0, 34, 268, 150, 34, w.small)
+	w.child(25, "BUTTON", uiButtons[25], 0, 0, 190, 268, 182, 34, w.small)
+	w.child(23, "BUTTON", uiButtons[23], 0, 0, 456, 312, 182, 34, w.small)
+	w.child(18, "BUTTON", uiButtons[18], 0, 0, 298, 88, 140, 34, w.small)
+	w.child(19, "BUTTON", uiButtons[19], 0, 0, 444, 88, 182, 34, w.small)
+	w.child(21, "BUTTON", uiButtons[21], 0, 0, 298, 153, 140, 34, w.small)
+	w.child(22, "BUTTON", uiButtons[22], 0, 0, 444, 153, 182, 34, w.small)
+	w.history = w.child(20, "EDIT", "", 0x200000|0x800|0x40|4, 0, 42, activityTop+65, 589, 133, w.mono)
+	w.child(15, "BUTTON", uiButtons[15], 0, 0, 522, activityTop+216, 116, 30, w.small)
+	w.child(16, "BUTTON", uiButtons[16], 0, 0, 32, activityTop+216, 75, 30, w.small)
 	w.historyText = "Connect the ENET cable and enter your SSH password.\r\nStart with Check version. Use Test in RAM before installing.\r\n"
 	setText(w.history, w.historyText)
 	u("SetFocus", w.pass)
 }
 func (w *installerUI) draw(dc uintptr) {
-	fill(dc, box(0, 0, 672, 578), sky)
+	fill(dc, box(0, 0, 672, mainWindowHeight), sky)
 	fill(dc, box(0, 0, 672, 86), navy)
 	fill(dc, box(0, 0, 6, 86), 0x409cff)
 	label(dc, "CarPlay HUD", box(32, 11, 400, 38), w.title, paper, 36)
 	label(dc, "BMW   /   NBT Evo     •     iDrive 6", box(34, 50, 410, 21), w.small, 0xbdd3ed, 36)
 	label(dc, version(), box(432, 19, 206, 24), w.medium, paper, 38)
 	label(dc, "Windows installer", box(432, 45, 206, 20), w.small, 0xbdd3ed, 38)
-	fill(dc, box(22, 101, 628, 210), paper)
+	fill(dc, box(22, 101, 628, 254), paper)
 	label(dc, "Head unit", box(34, 107, 210, 26), w.section, ink, 36)
 	label(dc, "SSH  /  root", box(440, 108, 198, 24), w.small, muted, 38)
 	for _, a := range []struct {
@@ -410,22 +323,20 @@ func (w *installerUI) draw(dc uintptr) {
 		fill(dc, field, 0xb9cce1)
 	}
 	label(dc, "Park and keep power stable. Disconnect CarPlay for installation or removal.", box(34, 196, 605, 24), w.small, muted, 36)
-	label(dc, "Record a route or capture Waze banners", box(34, 268, 404, 34), w.small, muted, 36)
-	label(dc, "Activity", box(34, 315, 140, 32), w.section, ink, 36)
-	label(dc, w.status, box(196, 317, 442, 27), w.medium, w.color, 38)
-	fill(dc, box(34, 352, 604, 5), 0xd3deed)
+	label(dc, "Record a route or capture Waze banners", box(34, 312, 404, 34), w.small, muted, 36)
+	label(dc, "Activity", box(34, activityTop, 140, 32), w.section, ink, 36)
+	label(dc, w.status, box(196, activityTop+2, 442, 27), w.medium, w.color, 38)
+	fill(dc, box(34, activityTop+37, 604, 5), 0xd3deed)
 	if w.progress > 0 {
-		fill(dc, box(34, 352, w.progress*604/100, 5), w.color)
+		fill(dc, box(34, activityTop+37, w.progress*604/100, 5), w.color)
 	}
-	fill(dc, box(34, 369, 604, 152), paper)
-	label(dc, "Backups and logs stay on this computer.", box(120, 532, 394, 28), w.small, muted, 36)
+	fill(dc, box(34, activityTop+54, 604, 152), paper)
+	label(dc, "Backups and logs stay on this computer.", box(120, activityTop+217, 394, 28), w.small, muted, 36)
 }
-func diagnosticButton(id int) bool { return id == 18 || id == 19 || id == 21 || id == 22 }
-
 func drawDiagnostics(dc uintptr) {
 	fill(dc, box(0, 0, 648, 246), sky)
 	fill(dc, box(0, 0, 648, 60), navy)
-	label(dc, "Additional diagnostics", box(22, 10, 604, 40), win.section, paper, 36)
+	label(dc, uiButtons[23], box(22, 10, 604, 40), win.section, paper, 36)
 	for i, name := range []string{"Waze", "Apple Maps / Google Maps"} {
 		y := 76 + 65*i
 		fill(dc, box(12, y, 624, 58), paper)
@@ -443,12 +354,10 @@ func wndproc(h uintptr, msg uint32, a, b uintptr) uintptr {
 			if msg == 0x111 && (a>>16 != 0 || (!diagnosticButton(id) && id != 2)) {
 				return 0
 			}
-			u("EnableWindow", win.h, 1)
-			u("ShowWindow", h, 0)
-			u("SetActiveWindow", win.h)
-			u("SetFocus", win.controls[23])
 			if msg == 0x111 && diagnosticButton(id) {
 				win.click(id)
+			} else {
+				win.setDiagnosticsVisible(false)
 			}
 			return 0
 		case 0xf:
@@ -510,8 +419,9 @@ func createWindow() error {
 	if win.dpi == 0 {
 		win.dpi = 96
 	}
-	if height := int(u("GetSystemMetrics", 1)); height > 0 && height*96 < win.dpi*680 {
-		win.dpi = height * 96 / 680
+	const minScreenHeight = mainWindowHeight + 102
+	if height := int(u("GetSystemMetrics", 1)); height > 0 && height*96 < win.dpi*minScreenHeight {
+		win.dpi = height * 96 / minScreenHeight
 	}
 	win.instance = call(kernel, "GetModuleHandleW", 0)
 	win.status = "Ready"
@@ -522,7 +432,7 @@ func createWindow() error {
 	if u("RegisterClassExW", ptr(&wc)) == 0 {
 		return fmt.Errorf("Window registration failed")
 	}
-	r := box(0, 0, 672, 578)
+	r := box(0, 0, 672, mainWindowHeight)
 	const style = 0x02ca0000
 	u("AdjustWindowRect", ptr(&r), style, 0)
 	width, height := uintptr(r.right-r.left), uintptr(r.bottom-r.top)
@@ -536,7 +446,7 @@ func createWindow() error {
 	dr := box(0, 0, 648, 246)
 	const diagStyle = 0x02c80000
 	u("AdjustWindowRect", ptr(&dr), diagStyle, 0)
-	diagTitle := str("Additional diagnostics")
+	diagTitle := str(uiButtons[23])
 	win.diag = u("CreateWindowExW", 0, ptr(name), ptr(diagTitle), diagStyle, 0, 0, uintptr(dr.right-dr.left), uintptr(dr.bottom-dr.top), win.h, 0, win.instance, 0)
 	runtime.KeepAlive(name)
 	runtime.KeepAlive(diagTitle)

@@ -108,7 +108,7 @@ func activityStage(action string, level int, message string) string {
 
 func perform(action, addr, password, folder string, report func(int, string), ask func(string) bool) error {
 	report(4, "Connecting to "+addr)
-	client, err := connect(addr, password, ask)
+	client, err := connect(addr, password, folder, ask)
 	if err != nil {
 		return err
 	}

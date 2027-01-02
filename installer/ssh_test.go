@@ -8,6 +8,9 @@ import (
 	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -131,7 +134,7 @@ func localSSH(t *testing.T, fake ...*fakeUnit) (string, string) {
 
 func TestSSHStreamLarge(t *testing.T) {
 	addr, key := localSSH(t)
-	c, err := connect(addr, "fixture", func(s string) bool { return strings.Contains(s, key) })
+	c, err := connect(addr, "fixture", t.TempDir(), func(s string) bool { return strings.Contains(s, key) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +159,7 @@ func TestSSHStreamLarge(t *testing.T) {
 
 func TestSSHStreamExitStderr(t *testing.T) {
 	addr, key := localSSH(t)
-	c, err := connect(addr, "fixture", func(s string) bool { return strings.Contains(s, key) })
+	c, err := connect(addr, "fixture", t.TempDir(), func(s string) bool { return strings.Contains(s, key) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +171,7 @@ func TestSSHStreamExitStderr(t *testing.T) {
 }
 func TestSSHLoopback(t *testing.T) {
 	addr, key := localSSH(t)
-	c, err := connect(addr, "fixture", func(s string) bool { return strings.Contains(s, key) })
+	c, err := connect(addr, "fixture", t.TempDir(), func(s string) bool { return strings.Contains(s, key) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +194,7 @@ func TestSSHWorkflow(t *testing.T) {
 		t.Skip("optional local driver capture missing")
 	}
 	addr, key := localSSH(t, u)
-	c, err := connect(addr, "fixture", func(s string) bool { return strings.Contains(s, key) })
+	c, err := connect(addr, "fixture", t.TempDir(), func(s string) bool { return strings.Contains(s, key) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,13 +209,177 @@ func TestSSHWorkflow(t *testing.T) {
 }
 func TestRejectHostKey(t *testing.T) {
 	addr, _ := localSSH(t)
-	if _, err := connect(addr, "fixture", func(string) bool { return false }); err == nil {
+	if _, err := connect(addr, "fixture", t.TempDir(), func(string) bool { return false }); err == nil {
 		t.Fatal("untrusted key accepted")
 	}
 }
 func TestRejectPassword(t *testing.T) {
 	addr, _ := localSSH(t)
-	if _, err := connect(addr, "incorrect", func(string) bool { return true }); err == nil {
+	if _, err := connect(addr, "incorrect", t.TempDir(), func(string) bool { return true }); err == nil {
 		t.Fatal("invalid credentials accepted")
+	}
+}
+
+func TestKnownUnitsFirstConnection(t *testing.T) {
+	folder := t.TempDir()
+	addr, fp := localSSH(t)
+	prompts := 0
+	_ = perform("logs", addr, "fixture", folder, func(int, string) {}, func(s string) bool {
+		prompts++
+		if !strings.Contains(s, fp) || strings.Contains(s, "for this connection") {
+			t.Errorf("unexpected prompt: %s", s)
+		}
+		return true
+	})
+	if prompts != 1 {
+		t.Fatalf("prompts = %d, want 1", prompts)
+	}
+	data, err := os.ReadFile(filepath.Join(folder, "known_units"))
+	if err != nil || string(data) != addr+"\tssh-ed25519\t"+fp+"\n" {
+		t.Fatalf("known units = %q, %v", data, err)
+	}
+}
+
+func TestKnownUnitsCases(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		contents   func(string, string) string
+		password   string
+		accept     bool
+		wantPrompt bool
+		changed    bool
+		saved      bool
+	}{
+		{"matching", func(a, f string) string { return a + "\tssh-ed25519\t" + f + "\n" }, "fixture", false, false, false, true},
+		{"changed accepted", func(a, f string) string {
+			return a + "\tssh-ed25519\tSHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+		}, "fixture", true, true, true, true},
+		{"changed declined", func(a, f string) string {
+			return a + "\tssh-ed25519\tSHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+		}, "fixture", false, true, true, false},
+		{"failed login", func(a, f string) string { return "" }, "wrong", true, true, false, false},
+		{"malformed", func(a, f string) string { return a + "\tssh-ed25519\tbad\n" }, "fixture", true, true, false, true},
+		{"oversized", func(a, f string) string { return a + "\tssh-ed25519\t" + f + "\n" + strings.Repeat("x", 64<<10) }, "fixture", true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := t.TempDir()
+			addr, fp := localSSH(t)
+			path := filepath.Join(folder, "known_units")
+			original := tc.contents(addr, fp)
+			if original != "" {
+				if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prompts := 0
+			err := perform("logs", addr, tc.password, folder, func(int, string) {}, func(s string) bool {
+				prompts++
+				if tc.changed && (!strings.Contains(strings.ToLower(s), "changed") || !strings.Contains(s, "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") || !strings.Contains(s, fp)) {
+					t.Errorf("missing changed warning: %s", s)
+				}
+				return tc.accept
+			})
+			if (prompts > 0) != tc.wantPrompt {
+				t.Errorf("prompts = %d", prompts)
+			}
+			if (tc.name == "changed declined" || tc.name == "failed login") && err == nil {
+				t.Error("expected connection failure")
+			}
+			data, readErr := os.ReadFile(path)
+			if tc.saved && (readErr != nil || string(data) != addr+"\tssh-ed25519\t"+fp+"\n") {
+				t.Errorf("saved = %q, %v", data, readErr)
+			}
+			if !tc.saved && string(data) != original {
+				t.Errorf("changed file: %q", data)
+			}
+		})
+	}
+}
+
+func TestKnownUnitsPreservesOtherEndpoints(t *testing.T) {
+	folder := t.TempDir()
+	addr, fp := localSSH(t)
+	path := filepath.Join(folder, "known_units")
+	other := "127.0.0.1:1234\tssh-ed25519\tSHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+	if err := os.WriteFile(path, []byte(other), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_ = perform("logs", addr, "fixture", folder, func(int, string) {}, func(string) bool { return true })
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), other) || !strings.Contains(string(data), addr+"\tssh-ed25519\t"+fp+"\n") {
+		t.Fatalf("saved = %q, %v", data, err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatalf("mode = %v, %v", info, err)
+		}
+	}
+}
+
+func TestKnownUnitsSaveFailure(t *testing.T) {
+	folder := t.TempDir()
+	addr, _ := localSSH(t)
+	if err := os.Mkdir(filepath.Join(folder, "known_units"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := perform("logs", addr, "fixture", folder, func(int, string) {}, func(string) bool { return true })
+	if err != nil {
+		t.Fatalf("save failure affected connection: %v", err)
+	}
+}
+
+func TestKnownUnitsRepeatConnection(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &ssh.ServerConfig{PasswordCallback: func(_ ssh.ConnMetadata, p []byte) (*ssh.Permissions, error) {
+		if string(p) == "fixture" {
+			return nil, nil
+		}
+		return nil, errors.New("denied")
+	}}
+	cfg.AddHostKey(signer)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for i := 0; i < 2; i++ {
+			c, e := listener.Accept()
+			if e != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				s, ch, req, e := ssh.NewServerConn(c, cfg)
+				if e != nil {
+					return
+				}
+				defer s.Close()
+				go ssh.DiscardRequests(req)
+				for channel := range ch {
+					channel.Reject(ssh.UnknownChannelType, "unused")
+				}
+			}()
+		}
+	}()
+	folder := t.TempDir()
+	prompts := 0
+	for i := 0; i < 2; i++ {
+		c, err := connect(listener.Addr().String(), "fixture", folder, func(string) bool { prompts++; return true })
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.close()
+	}
+	if prompts != 1 {
+		t.Fatalf("prompts = %d, want 1", prompts)
 	}
 }

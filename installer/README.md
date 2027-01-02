@@ -1,4 +1,4 @@
-# CarPlay HUD for BMW NBT Evo | Windows x64
+# CarPlay HUD for BMW NBT Evo | Windows x64 and macOS
 
 This is the standalone Windows x64 installer for v0.9.2-beta. The single EXE includes the Go SSH client, the HUD software (Ethernet KOMBI and experimental MOST modules) and a small QNX filesystem status reader. No PuTTY, external scripts, .NET runtime or Windows administrator access are needed to use the installer. SSH must already work on the head unit.
 
@@ -16,7 +16,7 @@ The Windows installer writes a local Activity-*.log in the installer folder for 
 
 ## Waze recorder
 
-Only one recorder can be enabled at a time. Stop and download the current session before switching. Closing the diagnostics window leaves recording enabled.
+Only one recorder can be enabled at a time. Stop and download the current session before switching. On macOS, **Additional diagnostics** expands both recorder rows in the main window. Closing the diagnostics controls leaves recording enabled.
 
 1. With Waze HUD support already installed, park near the route you want to test. Connect ENET, enter your SSH password, open **Additional diagnostics** and select **Start recording** in the Waze row. You can disconnect ENET after confirmation.
 2. Use Waze full screen in CarPlay. The recorder saves up to 60 banner images in `/var/opt/aa-cp/waze_rec`. It stays enabled across restarts. Starting again keeps previous images and does not reset the limit.
@@ -52,6 +52,22 @@ On Windows use Go 1.27.5 and MinGW windres. Run installer/build.ps1 from PowerSh
 To test the built EXE, run `python installer/smoke.py <exe-path> preview.png` with Pillow installed on the test computer. The test runs a copy in a temporary folder, captures the installer window off-screen, checks all seven button captions for visible text and closes the app without connecting to the vehicle. Python and Pillow are only needed for this test.
 
 The UI, payload checks, loopback SSH, fault injection and emulated ARM tests do not certify a particular vehicle, its SSH firmware, or antivirus behavior. The EXE is unsigned.
+
+### macOS
+
+Run `installer/build-darwin.sh` on a Mac. It needs Xcode Command Line Tools and the Go version in `installer/go.mod`. The script prepares the payload, runs `go mod verify`, `go vet` and the tests, builds the app and creates the DMG.
+
+- `--payload-only` prepares the payload and stops.
+- `--tests-only` prepares the payload, runs the checks and stops.
+
+The output is `build/macos-installer/BMW-CarPlay-HUD-Installer-<version>.dmg`. The app is universal (arm64 and x86_64) and ad-hoc signed. It is not notarized. To verify the build:
+
+```text
+lipo -archs "build/macos-installer/BMW CarPlay HUD Installer.app/Contents/MacOS/CarPlay HUD Installer"
+codesign --verify --strict --verbose=2 "build/macos-installer/BMW CarPlay HUD Installer.app"
+```
+
+The first command must list `arm64` and `x86_64`. The macOS app writes Activity logs and backups to `~/Library/Application Support/CarPlay HUD/Installer`. The app creates the folders with user-only permissions. It refuses a symbolic link or a folder that another user owns.
 
 ## Apple Maps and Google Maps recorder
 

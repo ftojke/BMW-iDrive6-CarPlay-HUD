@@ -17,7 +17,7 @@ SRC       = src
 TST       = tests
 BUILD     = build
 
-TESTS = test_iap2_rgi test_cp_maneuver_map test_cp_rgi_state test_ident_patch test_cp_got_patch test_cp_bridge test_waze_banner test_hg test_cp_log test_transport_capture
+TESTS = test_hud_handles test_iap2_rgi test_cp_maneuver_map test_cp_rgi_state test_ident_patch test_cp_got_patch test_cp_bridge test_waze_banner test_hg test_cp_log test_transport_capture
 TEST_BINS = $(addprefix $(BUILD)/,$(TESTS))
 
 HEADERS = $(SRC)/iap2_rgi.hpp $(SRC)/kombi_defs.hpp $(SRC)/cp_maneuver_map.hpp $(SRC)/cp_rgi_state.hpp \
@@ -30,6 +30,9 @@ all: test
 
 $(BUILD):
 	mkdir -p $(BUILD)
+
+$(BUILD)/test_hud_handles: $(TST)/test_hud_handles.cpp $(SRC)/most/hudhandles.h | $(BUILD)
+	$(CXX) $(CXXFLAGS) $< -o $@
 
 $(BUILD)/test_ident_patch: $(TST)/test_ident_patch.cpp hook/ident_patch.c hook/ident_patch.h $(TST)/test_util.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $< hook/ident_patch.c -o $@

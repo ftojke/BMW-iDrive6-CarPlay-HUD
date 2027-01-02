@@ -164,7 +164,7 @@ func testWindowRAM(t *testing.T) {
 	win.busyState(true)
 	win.historyText = ""
 	win.progress = 0
-	go runAction("ram", addr, "fixture", folder, func(s string) bool {
+	go runAction("ram", addr, "fixture", folder, report, func(s string) bool {
 		return strings.Contains(s, key) || strings.Contains(s, "Test the package in RAM?")
 	})
 	pumpUntilIdle(t, false)

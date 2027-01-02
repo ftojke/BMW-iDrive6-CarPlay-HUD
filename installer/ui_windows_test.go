@@ -20,20 +20,20 @@ func TestWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer u("DestroyWindow", win.h)
-	if text(win.host) != "169.254.199.119" || text(win.port) != "22" || len(win.controls) != 4+len(buttons) {
+	if text(win.host) != "169.254.199.119" || text(win.port) != "22" || len(win.controls) != 4+len(uiButtons) {
 		t.Fatal("missing controls")
 	}
 	if u("GetWindowLongW", win.pass, 0xfffffff0)&0x20 == 0 {
 		t.Fatal("password not masked")
 	}
 	win.busyState(true)
-	for id := range actions {
+	for id := range uiActions {
 		if u("IsWindowEnabled", win.controls[id]) != 0 {
 			t.Fatal("enabled action while busy")
 		}
 	}
 	win.busyState(false)
-	for id, caption := range buttons {
+	for id, caption := range uiButtons {
 		h := win.controls[id]
 		if text(h) != caption || u("IsWindowEnabled", h) == 0 {
 			t.Errorf("missing or disabled button %q", caption)
@@ -42,7 +42,19 @@ func TestWindow(t *testing.T) {
 			t.Errorf("expected visible native push button %q, style %#x", caption, style)
 		}
 	}
-	checkWindowRendering(t, win.h, 672, 578)
+	var bounds [4]rect
+	for i, id := range []int{11, 24, 25, 23} {
+		h := win.controls[id]
+		if u("GetParent", h) != win.h {
+			t.Fatalf("button %d is missing from the main window", id)
+		}
+		u("GetWindowRect", h, ptr(&bounds[i]))
+	}
+	actions, backup, compare, diagnostics := bounds[0], bounds[1], bounds[2], bounds[3]
+	if actions.bottom > backup.top || backup.top != compare.top || backup.right > compare.left || compare.bottom > diagnostics.top {
+		t.Fatalf("backup and compare buttons are outside their row: %+v %+v", backup, compare)
+	}
+	checkWindowRendering(t, win.h, 672, 622)
 	if u("IsWindowVisible", win.diag) != 0 {
 		t.Fatal("diagnostics visible on startup")
 	}
@@ -164,7 +176,7 @@ func testWindowRAM(t *testing.T) {
 	win.busyState(true)
 	win.historyText = ""
 	win.progress = 0
-	go runAction("ram", addr, "fixture", folder, func(s string) bool {
+	go runAction("ram", addr, "fixture", folder, report, func(s string) bool {
 		return strings.Contains(s, key) || strings.Contains(s, "Test the package in RAM?")
 	})
 	pumpUntilIdle(t, false)
@@ -225,7 +237,7 @@ func checkWindowRendering(t *testing.T, parent uintptr, w, hgt int) {
 	for i := 0; i < len(b); i += 4 {
 		img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = b[i+2], b[i+1], b[i], 255
 	}
-	for id, caption := range buttons {
+	for id, caption := range uiButtons {
 		if u("GetParent", win.controls[id]) != parent {
 			continue
 		}

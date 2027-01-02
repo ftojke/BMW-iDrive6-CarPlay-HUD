@@ -338,8 +338,12 @@ func (e *engine) start(action string) error {
 		return err
 	}
 	e.token = fmt.Sprintf("%x", random)
-	defer e.cleanup()
-	e.report(12, "Checking head unit identity")
+	if action == "backup" || action == "compare" {
+		e.report(5, "Checking head unit identity")
+	} else {
+		defer e.cleanup()
+		e.report(12, "Checking head unit identity")
+	}
 	id, err := e.text("/bin/uname -a")
 	if err != nil {
 		return err
@@ -347,8 +351,13 @@ func (e *engine) start(action string) error {
 	if !regexp.MustCompile("(?m)^QNX[ \t]+hu-omap\\b").MatchString(id) || strings.Contains(id, "hu-jacinto") {
 		return errors.New("Expected hu-omap running QNX")
 	}
-	if action == "logs" {
+	switch action {
+	case "logs":
 		return e.download()
+	case "backup":
+		return e.backup()
+	case "compare":
+		return e.compare()
 	}
 	if action == "rg-start" || action == "rg-stop" {
 		return e.routeRecorder(action)

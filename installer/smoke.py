@@ -26,6 +26,11 @@ g.SelectObject.restype=w.HANDLE
 g.DeleteObject.argtypes=[w.HANDLE]
 g.DeleteDC.argtypes=[w.HDC]
 
+main_buttons={
+ 11:'Check version',12:'Download logs',17:'Test in RAM',13:'Install / Update',14:'Uninstall',
+ 24:'Back up system',25:'Compare with backup',23:'Additional diagnostics',15:'Open folder',16:'Licenses',
+}
+
 def check_render(h, path):
  from PIL import Image
  # Keep the test window outside the virtual desktop, without activating it.
@@ -51,7 +56,7 @@ def check_render(h, path):
   g.DeleteDC(dc)
  if path:img.save(path)
  blank=[]
- for n in [11,12,17,13,14,15,16]:
+ for n in main_buttons:
   child=u.GetDlgItem(h,n)
   assert u.GetWindowRect(child,ct.byref(r))
   u.MapWindowPoints(None,h,ct.byref(r),2)
@@ -93,9 +98,9 @@ with tempfile.TemporaryDirectory(prefix='HUD smoke ') as temp:
    time.sleep(0.1)
   assert windows,'No installer window'
   h=windows[-1]
-  labels=[text(u.GetDlgItem(h,n)) for n in [11,12,17,13,14,15,16]]
+  labels=[text(u.GetDlgItem(h,n)) for n in main_buttons]
   print(text(h),labels)
-  assert labels==['Check version','Download logs','Test in RAM','Install / Update','Uninstall','Open folder','Licenses']
+  assert labels==list(main_buttons.values())
   check_render(h,sys.argv[2] if len(sys.argv)>2 else None)
   assert (pathlib.Path(temp)/'CarPlay HUD'/'Installer').is_dir()
   u.PostMessageW(h,0x10,0,0)

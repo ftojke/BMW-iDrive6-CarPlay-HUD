@@ -9,9 +9,31 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+const streamBlocks = 513
+
+var streamBlock = bytes.Repeat([]byte{0, 10, 13, 0xff}, 16<<10)
+
+type deadlineRecorder struct {
+	net.Conn
+	mu      sync.Mutex
+	updates int
+	last    time.Time
+}
+
+func (c *deadlineRecorder) SetDeadline(d time.Time) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !d.IsZero() && time.Until(d) > 59*time.Second && time.Until(d) <= 60*time.Second {
+		c.updates++
+	}
+	c.last = d
+	return c.Conn.SetDeadline(d)
+}
 
 // Only in the test binary. The loopback server understands fixed requests,
 // never executes a shell and has no filesystem access.
@@ -90,6 +112,12 @@ func localSSH(t *testing.T, fake ...*fakeUnit) (string, string) {
 				channel.Write([]byte("disk on /fs/sda0 type qnx6\n"))
 			case x.Command == "cat '/dev/shmem/cphud.log'":
 				channel.Write([]byte("test\n"))
+			case x.Command == "stream fixture":
+				for i := 0; i < streamBlocks; i++ {
+					if _, err := channel.Write(streamBlock); err != nil {
+						break
+					}
+				}
 			default:
 				status = 1
 				channel.Stderr().Write([]byte("test failure"))
@@ -99,6 +127,44 @@ func localSSH(t *testing.T, fake ...*fakeUnit) (string, string) {
 		}
 	}()
 	return l.Addr().String(), ssh.FingerprintSHA256(key.PublicKey())
+}
+
+func TestSSHStreamLarge(t *testing.T) {
+	addr, key := localSSH(t)
+	c, err := connect(addr, "fixture", func(s string) bool { return strings.Contains(s, key) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	socket := &deadlineRecorder{Conn: c.socket}
+	c.socket = socket
+	var out bytes.Buffer
+	n, err := c.stream("stream fixture", &out)
+	want := streamBlocks * len(streamBlock)
+	if err != nil || n != int64(want) || out.Len() != want {
+		t.Fatalf("stream delivered %d bytes, buffered %d, want %d: %v", n, out.Len(), want, err)
+	}
+	for i := 0; i < want; i += len(streamBlock) {
+		if !bytes.Equal(out.Bytes()[i:i+len(streamBlock)], streamBlock) {
+			t.Fatalf("wrong content at byte %d", i)
+		}
+	}
+	if socket.updates < 2 || !socket.last.IsZero() {
+		t.Fatalf("idle deadline updated %d times, final deadline %v", socket.updates, socket.last)
+	}
+}
+
+func TestSSHStreamExitStderr(t *testing.T) {
+	addr, key := localSSH(t)
+	c, err := connect(addr, "fixture", func(s string) bool { return strings.Contains(s, key) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	n, err := c.stream("expected failure", io.Discard)
+	if n != 0 || err == nil || !strings.Contains(err.Error(), "test failure") {
+		t.Fatalf("stream exit = (%d, %v), want zero bytes and test failure from stderr", n, err)
+	}
 }
 func TestSSHLoopback(t *testing.T) {
 	addr, key := localSSH(t)

@@ -32,7 +32,7 @@
 
 **Previous version** | [Download v0.9.1-beta Windows installer](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/download/v0.9.1-beta/BMW-CarPlay-HUD-Installer-v0.9.1-beta.exe) | [Old release and source code](https://github.com/ftojke/BMW-iDrive6-CarPlay-HUD/releases/tag/v0.9.1-beta)
 
-Both methods require an ENET connection and SSH access already enabled on the head unit. **Park the car, keep power stable and disconnect CarPlay before making changes.** Read the [installation and recovery guide](install.md) first. The Windows EXE is unsigned.
+Both methods require an ENET connection and SSH access already enabled on the head unit. **Park the car, keep power stable and disconnect CarPlay before making changes.** Read the [installation and recovery guide](install.md) first. The Windows EXE is unsigned. A macOS installer (macOS 13 or later, ad-hoc signed) is also available: see the [macOS section](install.md#macos-installer).
 
 ## Features
 

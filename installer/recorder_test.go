@@ -2,7 +2,9 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,6 +30,24 @@ func (s *recorderShell) run(cmd string, _ []byte) ([]byte, error) {
 		return nil, nil
 	}
 	return out, err
+}
+
+func (s *recorderShell) stream(cmd string, w io.Writer) (int64, error) {
+	out, err := s.run(cmd, nil)
+	if err != nil {
+		return 0, err
+	}
+	n, err := w.Write(out)
+	return int64(n), err
+}
+
+func TestRecorderShellStream(t *testing.T) {
+	s := &recorderShell{}
+	var out bytes.Buffer
+	n, err := s.stream("/bin/uname -a", &out)
+	if err != nil || out.String() != "QNX hu-omap" || n != int64(out.Len()) {
+		t.Fatalf("stream wrote %q, %d bytes, error %v", out.String(), n, err)
+	}
 }
 
 func TestRecorderShell(t *testing.T) {

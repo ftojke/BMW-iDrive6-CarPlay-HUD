@@ -3,6 +3,7 @@ name: Installer
 on:
   push:
     branches: [main, develop]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -142,3 +143,86 @@ jobs:
         run: make test
       - name: Run transaction fault scenarios
         run: python3 installer/faults.py
+
+  macos:
+    needs: check-arm
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: check-arm
+          path: installer/guard
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: installer/go.mod
+          cache-dependency-path: installer/go.sum
+      - name: Test payload preparation
+        run: tests/test_build_darwin.sh
+      - name: Build and test installer
+        run: installer/build-darwin.sh
+      - name: Verify bundle
+        run: |
+          set -euo pipefail
+          app="build/macos-installer/BMW CarPlay HUD Installer.app"
+          archs=$(lipo -archs "$app/Contents/MacOS/CarPlay HUD Installer")
+          echo "archs: $archs"
+          case " $archs " in *" x86_64 "*) ;; *) echo "x86_64 missing" >&2; exit 1 ;; esac
+          case " $archs " in *" arm64 "*) ;; *) echo "arm64 missing" >&2; exit 1 ;; esac
+          arm64_build=$(vtool -arch arm64 -show-build "$app/Contents/MacOS/CarPlay HUD Installer")
+          grep -Eq 'minos 13\.0$' <<<"$arm64_build" || { echo "arm64 minos is not 13.0" >&2; exit 1; }
+          x86_64_build=$(vtool -arch x86_64 -show-build "$app/Contents/MacOS/CarPlay HUD Installer")
+          grep -Eq 'minos 13\.0$' <<<"$x86_64_build" || { echo "x86_64 minos is not 13.0" >&2; exit 1; }
+          codesign --verify --strict --verbose=2 "$app"
+          ls build/macos-installer/*.dmg
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-installer
+          path: build/macos-installer/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [installer, macos, host-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify version tag
+        run: |
+          version=$(python3 -c 'from pathlib import Path; print(Path("VERSION").read_text().strip())')
+          if [[ "$GITHUB_REF_NAME" != "$version" ]]; then
+            printf 'Tag %s does not match VERSION (%s)\n' "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-installer
+          path: dist
+      - name: Generate installer checksums
+        working-directory: dist
+        run: |
+          shopt -s nullglob
+          exe=(*.exe)
+          dmg=(*.dmg)
+          if [[ ${#exe[@]} -ne 1 || ${#dmg[@]} -ne 1 || ! -f "${exe[0]}" || ! -f "${dmg[0]}" ]]; then
+            printf 'Expected exactly one .exe and one .dmg in dist (found %s .exe and %s .dmg)\n' "${#exe[@]}" "${#dmg[@]}" >&2
+            exit 1
+          fi
+          sha256sum -- "${exe[0]}" "${dmg[0]}" > SHA256SUMS.txt
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes "${prerelease[@]}"
